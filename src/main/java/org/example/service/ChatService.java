@@ -29,6 +29,12 @@ public class ChatService {
 
     private static final Logger logger = LoggerFactory.getLogger(ChatService.class);
 
+    /**
+     * 默认使用的文本对话模型；可通过 application.yml 或环境配置覆盖。
+     */
+    @Value("${spring.ai.dashscope.chat.options.model:qwen-plus-2025-07-28}")
+    private String chatModelName;
+
     @Autowired
     private InternalDocsTools internalDocsTools;
 
@@ -66,7 +72,7 @@ public class ChatService {
         return DashScopeChatModel.builder()
                 .dashScopeApi(dashScopeApi)
                 .defaultOptions(DashScopeChatOptions.builder()
-                        .withModel(DashScopeChatModel.DEFAULT_MODEL_NAME)
+                        .withModel(chatModelName)
                         .withTemperature(temperature)
                         .withMaxToken(maxToken)
                         .withTopP(topP)

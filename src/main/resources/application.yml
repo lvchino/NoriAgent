@@ -26,6 +26,7 @@ spring:
       api-key: ${DASHSCOPE_API_KEY:your-api-key-here}  # 从环境变量读取或使用默认值
       chat:
         options:
+          model: qwen-plus-2025-07-28  # 默认文本对话模型，可按已开通的 DashScope 模型修改
           timeout: 180000  # 超时时间180秒（3分钟）
       retry:
         max-attempts: 3  # 最大重试次数
@@ -65,7 +66,7 @@ document:
 # RAG 配置
 rag:
   top-k: 3  # 检索返回的最相似文档数量
-  model: "qwen3-max"  # 大语言模型名称
+  model: "qwen-plus-2025-07-28"  # RAG 问答模型名称
 
 # Prometheus 配置
 prometheus:

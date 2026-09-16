@@ -1,10 +1,10 @@
-# SuperBizAgent
+# NoriAgent
 
-> 基于 Spring Boot + AI Agent 的智能问答与运维系统
+> 基于 Spring Boot + Spring AI Alibaba 的智能问答与运维系统
 
 ## 📖 项目简介
 
-企业级智能业务代理系统，包含两大核心模块：
+面向运维场景的智能代理系统，包含两大核心模块：
 
 ### 1. RAG 智能问答
 集成 Milvus 向量数据库和阿里云 DashScope，提供基于检索增强生成的智能问答能力，支持多轮对话和流式输出。
@@ -27,14 +27,14 @@
 |------|------|------|
 | Java | 17 | 开发语言 |
 | Spring Boot | 3.2.0 | 应用框架 |
-| Spring AI | - | AI Agent 框架 |
+| Spring AI Alibaba | 1.1.0.0-RC2 | AI Agent 与多 Agent 编排框架 |
 | DashScope | 2.17.0 | 阿里云 AI 服务 |
 | Milvus | 2.6.10 | 向量数据库 |
 
 ## 📦 核心模块
 
 ```
-SuperBizAgent/
+NoriAgent/
 ├── src/main/java/org/example/
 │   ├── controller/
 │   │   └── ChatController.java        # 统一接口控制器 ⭐
@@ -119,12 +119,15 @@ milvus:
 spring:
   ai:
     dashscope:
-      api-key: "${DASHSCOPE_API_KEY}" // 环境变量
+      api-key: "${DASHSCOPE_API_KEY}" # 环境变量
+      chat:
+        options:
+          model: qwen-plus-2025-07-28 # 默认文本对话模型
 
 # RAG 配置
 rag:
   top-k: 3
-  model: "qwen3-max"
+  model: "qwen-plus-2025-07-28"
 
 # 文档分片
 document:
@@ -138,6 +141,10 @@ document:
 ```bash
 export DASHSCOPE_API_KEY=your-api-key
 ```
+
+默认使用 `qwen-plus-2025-07-28`。如你的 DashScope 账号未开通该模型，请在
+`src/main/resources/application.yml` 中将 `spring.ai.dashscope.chat.options.model`
+和 `rag.model` 改为控制台中已开通的文本模型；无需修改 Java 代码。
 
 
 ## 🚀 快速开始
@@ -153,10 +160,10 @@ export DASHSCOPE_API_KEY=your-api-key
 
 方法一： 手动启动
 ```bash
-1.先启动向量数据库
-docker compose up -d -f vector-database.yml
+1. 先启动向量数据库
+docker compose -f vector-database.yml up -d
 
-2.启动服务
+2. 启动服务
 mvn clean install
 mvn spring-boot:run
 ```
