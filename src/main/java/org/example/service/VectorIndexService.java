@@ -11,6 +11,7 @@ import lombok.Getter;
 import lombok.Setter;
 import org.example.constant.MilvusConstants;
 import org.example.dto.DocumentChunk;
+import org.example.dto.KeywordChunk;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,8 +43,25 @@ public class VectorIndexService {
     @Autowired
     private DocumentChunkService chunkService;
 
+    @Autowired
+    private KeywordIndexService keywordIndexService;
+
     @Value("${file.upload.path}")
     private String uploadPath;
+
+    /**
+     * 计算稳定的文档块 ID（向量索引与关键词索引共用，确保去重/融合/清理一致）
+     */
+    public static String computeChunkId(String source, int chunkIndex) {
+        return UUID.nameUUIDFromBytes((source + "_" + chunkIndex).getBytes()).toString();
+    }
+
+    /**
+     * 统一来源路径格式（正斜杠），与 Milvus metadata._source 存储格式一致
+     */
+    public static String normalizeSource(String filePath) {
+        return Paths.get(filePath).normalize().toString().replace(File.separator, "/");
+    }
 
     /**
      * 索引指定目录下的所有文件
@@ -135,14 +153,17 @@ public class VectorIndexService {
         String content = Files.readString(path);
         logger.info("读取文件: {}, 内容长度: {} 字符", path, content.length());
 
-        // 2. 删除该文件的旧数据（如果存在）
+        // 2. 删除该文件的旧数据（如果存在，向量 + 关键词两路都清理）
+        String normalizedSource = normalizeSource(path.toString());
         deleteExistingData(path.toString());
 
         // 3. 文档分片
         List<DocumentChunk> chunks = chunkService.chunkDocument(content, path.toString());
         logger.info("文档分片完成: {} -> {} 个分片", filePath, chunks.size());
 
-        // 4. 为每个分片生成向量并插入 Milvus
+        // 4. 为每个分片生成向量并插入 Milvus，同步写入关键词索引（同一稳定块 ID）
+        com.google.gson.Gson gson = new com.google.gson.Gson();
+        List<KeywordChunk> keywordChunks = new ArrayList<>();
         for (int i = 0; i < chunks.size(); i++) {
             DocumentChunk chunk = chunks.get(i);
             
@@ -155,6 +176,15 @@ public class VectorIndexService {
 
                 // 插入到 Milvus
                 insertToMilvus(chunk.getContent(), vector, metadata, chunk.getChunkIndex());
+
+                // 同步写入关键词索引（使用与 Milvus 一致的稳定 ID）
+                keywordChunks.add(new KeywordChunk(
+                        computeChunkId(normalizedSource, chunk.getChunkIndex()),
+                        chunk.getContent(),
+                        normalizedSource,
+                        chunk.getTitle(),
+                        chunk.getChunkIndex(),
+                        gson.toJson(metadata)));
                 
                 logger.info("✓ 分片 {}/{} 索引成功", i + 1, chunks.size());
 
@@ -162,6 +192,13 @@ public class VectorIndexService {
                 logger.error("✗ 分片 {}/{} 索引失败", i + 1, chunks.size(), e);
                 throw new RuntimeException("分片索引失败: " + e.getMessage(), e);
             }
+        }
+
+        // 5. 关键词索引批量生效（失败不阻断向量索引主流程，仅降级记录）
+        try {
+            keywordIndexService.upsertChunks(keywordChunks);
+        } catch (Exception e) {
+            logger.warn("[降级] 关键词索引更新失败, 向量索引已完成, 可通过重新索引修复: {}", e.getMessage());
         }
 
         logger.info("文件索引完成: {}, 共 {} 个分片", filePath, chunks.size());
@@ -211,6 +248,17 @@ public class VectorIndexService {
 
         } catch (Exception e) {
             logger.warn("删除旧数据失败（可能是首次索引）: {}", e.getMessage());
+        }
+
+        // 同步清理关键词索引中的旧版本块（与向量索引使用同一来源路径格式）
+        try {
+            String normalizedSource = normalizeSource(filePath);
+            int removed = keywordIndexService.deleteBySource(normalizedSource);
+            if (removed > 0) {
+                logger.info("✓ 已清理关键词索引旧块: {}, 数量: {}", normalizedSource, removed);
+            }
+        } catch (Exception e) {
+            logger.warn("清理关键词索引旧块失败: {}", e.getMessage());
         }
     }
 
@@ -266,9 +314,9 @@ public class VectorIndexService {
                 throw new RuntimeException("加载 collection 失败: " + loadResponse.getMessage());
             }
 
-            // 生成唯一 ID（使用 _source + 分片索引）
+            // 生成唯一 ID（使用 _source + 分片索引，与关键词索引共用同一稳定 ID）
             String source = (String) metadata.get("_source");
-            String id = UUID.nameUUIDFromBytes((source + "_" + chunkIndex).getBytes()).toString();
+            String id = computeChunkId(source, chunkIndex);
 
             // 构建字段数据
             List<InsertParam.Field> fields = new ArrayList<>();

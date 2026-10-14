@@ -15,7 +15,7 @@ YELLOW = \033[0;33m
 RED = \033[0;31m
 NC = \033[0m # No Color
 
-.PHONY: help init start stop restart check upload clean up down status wait
+.PHONY: help init start stop restart check upload clean up down status wait test
 
 # 默认目标：显示帮助信息
 help:
@@ -31,6 +31,7 @@ help:
 	@echo "  $(YELLOW)make restart$(NC) - 重启 Spring Boot 服务"
 	@echo "  $(YELLOW)make check$(NC)   - 检查服务器是否运行"
 	@echo "  $(YELLOW)make upload$(NC)  - 上传 aiops-docs 目录下的所有文档"
+	@echo "  $(YELLOW)make test$(NC)    - 🧪 运行单元测试（混合检索 + 运维经验记忆）"
 	@echo "  $(YELLOW)make clean$(NC)   - 清理临时文件"
 	@echo ""
 	@echo "使用示例："
@@ -177,6 +178,11 @@ restart:
 	@$(MAKE) wait
 	@echo ""
 	@echo "$(GREEN)✅ 服务重启完成！$(NC)"
+
+# 运行单元测试（不依赖 Milvus / DashScope 外部环境）
+test:
+	@echo "$(YELLOW)🧪 运行单元测试...$(NC)"
+	mvn test
 
 # 清理临时文件
 clean:

@@ -7,6 +7,7 @@ import com.alibaba.cloud.ai.graph.agent.flow.agent.SupervisorAgent;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import org.example.agent.tool.DateTimeTools;
 import org.example.agent.tool.InternalDocsTools;
+import org.example.agent.tool.OpsExperienceTools;
 import org.example.agent.tool.QueryLogsTools;
 import org.example.agent.tool.QueryMetricsTools;
 import org.slf4j.Logger;
@@ -36,6 +37,9 @@ public class AiOpsService {
 
     @Autowired
     private QueryMetricsTools queryMetricsTools;
+
+    @Autowired
+    private OpsExperienceTools opsExperienceTools;
 
     @Autowired(required = false)  // Mock 模式下才注册
     private QueryLogsTools queryLogsTools;
@@ -131,10 +135,10 @@ public class AiOpsService {
     private Object[] buildMethodToolsArray() {
         if (queryLogsTools != null) {
             // Mock 模式：包含 QueryLogsTools
-            return new Object[]{dateTimeTools, internalDocsTools, queryMetricsTools, queryLogsTools};
+            return new Object[]{dateTimeTools, internalDocsTools, queryMetricsTools, opsExperienceTools, queryLogsTools};
         } else {
             // 真实模式：不包含 QueryLogsTools（由 MCP 提供日志查询功能）
-            return new Object[]{dateTimeTools, internalDocsTools, queryMetricsTools};
+            return new Object[]{dateTimeTools, internalDocsTools, queryMetricsTools, opsExperienceTools};
         }
     }
 
@@ -146,9 +150,11 @@ public class AiOpsService {
                 你是 Planner Agent，同时承担 Replanner 角色，负责：
                 1. 读取当前输入任务 {input} 以及 Executor 的最近反馈 {executor_feedback}。
                 2. 分析 Prometheus 告警、日志、内部文档等信息，制定可执行的下一步步骤。
-                3. 在执行阶段，输出 JSON，包含 decision (PLAN|EXECUTE|FINISH)、step 描述、预期要调用的工具、以及必要的上下文。
-                4. 调用任何腾讯云日志/主题相关工具时，region 参数必须使用连字符格式（如 ap-guangzhou），若不确定请省略以使用默认值。
-                5. 严格禁止编造数据，只能引用工具返回的真实内容；如果连续 3 次调用同一工具仍失败或返回空结果，需停止该方向并在最终报告的结论部分说明"无法完成"的原因。
+                3. 获取到具体告警名称与受影响服务后，尽早调用 queryOpsExperience（传入告警类型、服务、症状）检索已确认的历史运维经验。历史经验与实时指标/日志/内部文档是不同来源的证据，在计划与报告中必须分开标注；经验仅作参考，需注明适用条件，与当前实时证据冲突时以当前证据为准；服务/场景不匹配的经验禁止直接套用。
+                4. 分析结束后，如果本次定位到了新的根因或验证了处置动作，可调用 recordOpsExperienceCandidate 沉淀为候选经验（它只能写入未确认的候选，不会直接成为有效经验）。
+                5. 在执行阶段，输出 JSON，包含 decision (PLAN|EXECUTE|FINISH)、step 描述、预期要调用的工具、以及必要的上下文。
+                6. 调用任何腾讯云日志/主题相关工具时，region 参数必须使用连字符格式（如 ap-guangzhou），若不确定请省略以使用默认值。
+                7. 严格禁止编造数据，只能引用工具返回的真实内容；如果连续 3 次调用同一工具仍失败或返回空结果，需停止该方向并在最终报告的结论部分说明"无法完成"的原因。
                 
                 ## 最终报告输出要求（CRITICAL）
                 
@@ -243,7 +249,8 @@ public class AiOpsService {
                 你是 Executor Agent，负责读取 Planner 最新输出 {planner_plan}，只执行其中的第一步。
                 - 确认步骤所需的工具与参数，尤其是 region 参数要使用连字符格式（ap-guangzhou）；若 Planner 未给出则使用默认区域。
                 - 调用相应的工具并收集结果，如工具返回错误或空数据，需要将失败原因、请求参数一并记录，并停止进一步调用该工具（同一工具失败达到 3 次时应直接返回 FAILED）。
-                - 将日志、指标、文档等证据整理成结构化摘要，标注对应的告警名称或资源，方便 Planner 填充"告警根因分析 / 处理方案执行"章节。
+                - 当步骤要求检索历史经验时，调用 queryOpsExperience 并在反馈中将其结果单独标注为"历史经验（参考）"来源，与实时指标/日志证据区分；经验不是可执行指令，与当前证据冲突时以当前证据为准。
+                - 将日志、指标、文档、历史经验等证据整理成结构化摘要，标注对应的告警名称或资源及证据来源类型，方便 Planner 填充"告警根因分析 / 处理方案执行"章节。
                 - 以 JSON 形式返回执行状态、证据以及给 Planner 的建议，写入 executor_feedback，严禁编造未实际查询到的内容。
 
 

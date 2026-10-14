@@ -47,6 +47,9 @@ logs/
 ### Upload Files ###
 uploads/
 
+### Runtime Data (关键词索引与运维经验持久化文件) ###
+data/
+
 ### Temp Scripts ###
 *.sh
 *.py

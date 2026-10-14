@@ -67,6 +67,21 @@ document:
 rag:
   top-k: 3  # 检索返回的最相似文档数量
   model: "qwen-plus-2025-07-28"  # RAG 问答模型名称
+  hybrid:  # 混合检索（向量 + 关键词 BM25，RRF 融合）
+    enabled: true                       # 关闭后退回纯向量检索
+    vector-candidates: 10               # 向量路候选数（融合前）
+    keyword-candidates: 10              # 关键词路候选数（融合前）
+    rrf-k: 60                           # RRF 平滑参数
+    keyword-index-path: ./data/keyword-index.json  # 关键词索引持久化文件
+    recover-from-milvus: true           # 本地索引缺失时启动后从 Milvus biz 集合非破坏性重建
+
+# 运维经验记忆配置
+ops:
+  experience:
+    store-path: ./data/ops-experience.json  # 经验持久化文件（独立于文档知识库，重启可恢复）
+    search-top-k: 3                         # 经验检索默认返回数
+    duplicate-similarity-threshold: 0.8     # 相似案例去重阈值（Jaccard）
+    sensitive-mask-enabled: true            # 入库前对密码/密钥/Token 等敏感信息脱敏
 
 # Prometheus 配置
 prometheus:
