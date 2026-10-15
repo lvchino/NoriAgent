@@ -9,6 +9,7 @@ import com.alibaba.cloud.ai.graph.streaming.OutputType;
 import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import lombok.Getter;
 import lombok.Setter;
+import org.example.intent.ShadowIntentDispatcher;
 import org.example.service.AiOpsService;
 import org.example.service.ChatService;
 import org.slf4j.Logger;
@@ -48,6 +49,14 @@ public class ChatController {
     @Autowired
     private ToolCallbackProvider tools;
 
+    /**
+     * 影子模式意图分类调度器。
+     * 只在普通聊天入口旁路记录分类结果，不改变原有 ReAct 执行链路，也不影响 /ai_ops。
+     * 任何异常/超时都在 dispatcher 内部吞掉，聊天主流程感知不到。
+     */
+    @Autowired
+    private ShadowIntentDispatcher shadowIntentDispatcher;
+
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
     // 存储会话信息
@@ -77,6 +86,9 @@ public class ChatController {
             // 获取历史消息
             List<Map<String, String>> history = session.getHistory();
             logger.info("会话历史消息对数: {}", history.size() / 2);
+
+            // 影子模式：旁路触发意图分类（异步、不阻塞、不改变执行链路）
+            shadowIntentDispatcher.dispatchShadow(request.getId(), request.getQuestion(), history);
 
             // 创建 DashScope API 和 ChatModel
             DashScopeApi dashScopeApi = chatService.createDashScopeApi();
@@ -165,6 +177,9 @@ public class ChatController {
                 // 获取历史消息
                 List<Map<String, String>> history = session.getHistory();
                 logger.info("ReactAgent 会话历史消息对数: {}", history.size() / 2);
+
+                // 影子模式：旁路触发意图分类（异步、不阻塞 SSE，不改变执行链路）
+                shadowIntentDispatcher.dispatchShadow(request.getId(), request.getQuestion(), history);
 
                 // 创建 DashScope API 和 ChatModel
                 DashScopeApi dashScopeApi = chatService.createDashScopeApi();

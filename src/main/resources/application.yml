@@ -92,3 +92,23 @@ prometheus:
 # CLS 云日志服务配置
 cls:
   mock-enabled: false  # 是否启用 Mock 模式（用于测试，设为 true 返回与告警关联的模拟日志数据）
+
+# 入口意图识别（Jev / TypeSafe System One）
+# 当前仅支持「影子模式」：分类结果旁路记录到日志，不改变 /chat、/chat_stream 的 ReAct 执行链路，
+# 也不会影响 /ai_ops（该入口是一键告警分析任务，意图明确，无需再走 Jev）。
+# 分类结果类型固定为 DOC_QA / LIVE_QA / DIAG_TASK / CLARIFY；模型返回的任意字符串会先归一化为
+# 项目内枚举，非法值一律映射为 UNKNOWN + failed，不会直接决定程序流程。
+intent:
+  classifier:
+    enabled: false                              # 主开关；未开启时完全跳过 Jev 调用
+    shadow-mode: true                           # 影子模式，仅记录不路由；当前实现只支持 true
+    base-url: https://api.typesafe.ai           # Jev API 基础地址
+    endpoint: /v1/systemone                     # systemone 端点
+    model: jev-latest                           # Jev 模型名
+    api-key: ${TYPESAFE_API_KEY:}               # 只从环境变量读取；不得写入源码或日志
+    timeout-ms: 3000                            # 单次调用超时，超时后归为 failed，不影响聊天
+    low-confidence-threshold: 0.5               # 低置信度阈值，仅用于评估，未经大规模评测
+    history-turns: 2                            # 影子分类时携带的最近对话轮数（成对）
+    history-snippet-chars: 200                  # 单条历史消息截断长度，避免完整聊天内容外发
+    question-snippet-chars: 500                 # 当前问题截断长度
+    async-pool-size: 2                          # 异步线程池大小，守护线程 + 有界队列 + 拒绝丢弃
