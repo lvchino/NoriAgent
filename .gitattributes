@@ -1,0 +1,20 @@
+# 统一换行符：仓库内一律以 LF 存储，避免 Windows/macOS/Linux 之间的 CRLF 抖动
+* text=auto eol=lf
+
+# 明确文本类型
+*.java  text eol=lf
+*.js    text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.md    text eol=lf
+*.json  text eol=lf
+*.xml   text eol=lf
+*.csv   text eol=lf
+
+# 二进制文件，禁止换行符转换
+*.jar   binary
+*.png   binary
+*.jpg   binary
+*.ico   binary

@@ -57,3 +57,7 @@ data/
 ### docker
 /volumes
 /server.pid
+
+### 内部/个人笔记（本地保留，不发布到公开仓库）###
+AGENT_HANDOFF.md
+工作日志-*.md
