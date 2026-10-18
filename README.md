@@ -47,6 +47,52 @@ NoriAgent 不是一个「什么都能聊」的通用助手，而是针对运维�
 
 ---
 
+## 🖥️ 界面预览
+
+首页提供三个可点击的示例问题，分别对应文档问答、实时告警问答和告警诊断。下面的告警、日志与诊断截图使用项目内置的 **Mock 数据**演示，不代表已接入生产监控。
+
+![NoriAgent 首页与三个示例入口](docs/screenshots/home.png)
+
+<details>
+<summary>展开查看：RAG 文档问答</summary>
+
+运维手册问题走文档检索链路，返回与文档内容对应的处理步骤。
+
+![HighCPUUsage 运维手册问答](docs/screenshots/docs-qa.png)
+
+</details>
+
+<details>
+<summary>展开查看：ReAct 实时告警问答</summary>
+
+查询当前活动告警时，Agent 调用告警工具获取演示数据后直接作答。
+
+![当前活动告警问答](docs/screenshots/live-alerts.png)
+
+</details>
+
+<details>
+<summary>展开查看：计划驱动的告警诊断</summary>
+
+诊断过程中，前端持续展示规划轮次、工具调用和进度；完成后输出报告。
+
+![告警诊断过程与工具调用进度](docs/screenshots/diagnosis-progress.png)
+
+</details>
+
+<details>
+<summary>展开查看：经验确认与已知问题快报</summary>
+
+诊断结束后，候选经验由用户确认沉淀；后续命中已确认经验时，可生成更精炼的已知问题快报。
+
+![候选经验人工确认](docs/screenshots/experience-review.png)
+
+![已知问题快报的部分内容](docs/screenshots/known-issue-report.png)
+
+</details>
+
+---
+
 ## 🧩 架构与核心技术
 
 ```
