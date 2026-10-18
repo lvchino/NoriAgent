@@ -90,6 +90,15 @@ public class RagService {
                 return;
             }
 
+            // 检索层证据兼底：searchSimilarDocuments 已对标题/过薄分片向后补取正文；
+            // 若补取后仍只有标题、缺少正文，则如实告知用户，不交给模型凭通用知识补写
+            // （用户问的是"这份运维手册"的原文步骤，通用排查建议不等于手册原文）
+            if (!VectorSearchService.hasSufficientEvidence(searchResults)) {
+                logger.warn("检索到 {} 个分片，但均为标题/过薄内容、缺少正文，判定证据不足", searchResults.size());
+                callback.onComplete("我在知识库中检索到了相关条目，但只有标题、缺少正文内容，无法据此准确回答。请确认文档是否已正确索引，或补充该主题的完整内容后重试。", "");
+                return;
+            }
+
             // 2. 构建上下文和提示词
             String context = buildContext(searchResults);
             String prompt = buildPrompt(question, context);
@@ -111,7 +120,7 @@ public class RagService {
         
         for (int i = 0; i < searchResults.size(); i++) {
             VectorSearchService.SearchResult result = searchResults.get(i);
-            context.append("【参考资料 ").append(i + 1).append("】\n");
+            context.append("【文档 ").append(i + 1).append("】\n");
             context.append(result.getContent()).append("\n\n");
         }
         
@@ -123,10 +132,14 @@ public class RagService {
      */
     private String buildPrompt(String question, String context) {
         return String.format(
-            "你是一个专业的AI助手。请根据以下参考资料回答用户的问题。\n\n" +
-            "参考资料：\n%s\n" +
+            "你是 NoriAgent 智能运维助手。请仅依据下面提供的运维文档内容，直接、准确地回答用户的问题。\n\n" +
+            "运维文档内容：\n%s\n" +
             "用户问题：%s\n\n" +
-            "请基于上述参考资料给出准确、详细的回答。如果参考资料中没有相关信息，请明确说明。",
+            "回答要求：\n" +
+            "1. 用自然语言直接作答，禁止提及\"参考资料\"\"文档\"\"片段\"及其编号（如资料1、文档2）等内部来源标签，也不要评判哪段内容相关或不相关。\n" +
+            "2. 只回答用户问题本身，不要添加与问题无关的补充说明、注意事项、免责声明或额外建议。\n" +
+            "3. 若文档中包含可执行步骤、命令或参数，请完整、条理清晰地列出（可使用有序列表或代码块）。\n" +
+            "4. 若文档中确实没有能回答该问题的信息，请简洁说明知识库中未找到相关内容，不要编造。",
             context, question
         );
     }

@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -74,12 +75,24 @@ public class ShadowIntentDispatcher {
             t.setDaemon(true);
             return t;
         };
+        // 自定义拒绝策略：默认 DiscardPolicy 会静默丢弃任务而不抛异常，
+        // 导致外层 catch(RejectedExecutionException) 不会触发、rejectedCount 永远为 0。
+        // 这里直接在 handler 内部计数 + 日志，保证满载丢弃可观测。
+        RejectedExecutionHandler countingDiscardHandler = (r, exec) -> {
+            int dropped = rejectedCount.incrementAndGet();
+            // 只在首次丢弃与每 32 次丢弃时告警，避免日志洪水
+            if (dropped == 1 || (dropped & 0x1F) == 0) {
+                logger.warn("[intent] shadow task discarded (queue full), total dropped={}", dropped);
+            } else {
+                logger.debug("[intent] shadow task discarded (queue full), total dropped={}", dropped);
+            }
+        };
         this.shadowExecutor = new ThreadPoolExecutor(
                 poolSize, poolSize,
                 60L, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(64),
                 tf,
-                new ThreadPoolExecutor.DiscardPolicy());
+                countingDiscardHandler);
         logger.info("[intent] shadow classifier enabled (pool={}, threshold={}, timeoutMs={}, model={})",
                 poolSize, properties.getLowConfidenceThreshold(), properties.getTimeoutMs(), properties.getModel());
     }

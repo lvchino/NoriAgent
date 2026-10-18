@@ -95,6 +95,27 @@ class OpsExperienceServiceTest {
         assertTrue(matches.get(0).isConfirmed());
     }
 
+    /**
+     * 前端诊断沉淀入口（confirm-save）的语义：人工核对后提交的草稿
+     * 经「saveCandidate → confirm」一步落为 CONFIRMED，且能被默认检索（重复故障）召回。
+     */
+    @Test
+    void humanSubmittedDraftShouldBeConfirmedAndReusable() {
+        OpsExperience draft = draft("HighCPUUsage", "payment-service", "CPU 使用率 92% 持续 25 分钟");
+        draft.setSource("ai_ops_diagnosis");
+
+        OpsExperienceService.SaveResult saved = service.saveCandidate(draft);
+        OpsExperience confirmed = service.confirm(saved.getExperience().getId(), "前端诊断沉淀确认");
+
+        assertEquals(OpsExperience.Status.CONFIRMED, confirmed.getStatus());
+        assertNotNull(confirmed.getConfirmedAt());
+
+        List<OpsExperienceService.ExperienceMatch> reuse = service.search(
+                "HighCPUUsage", "payment-service", "CPU 使用率过高", 3, false);
+        assertEquals(1, reuse.size(), "一键沉淀后应能被默认检索（只召回 CONFIRMED）命中");
+        assertTrue(reuse.get(0).isConfirmed());
+    }
+
     @Test
     void experienceShouldSurviveRestart() {
         String id = service.saveCandidate(

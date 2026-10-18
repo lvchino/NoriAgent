@@ -18,7 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 public class FileUploadController {
@@ -97,6 +99,46 @@ public class FileUploadController {
             ApiResponse<String> errorResponse = new ApiResponse<>();
             errorResponse.setCode(500);
             errorResponse.setMessage("文件上传失败: " + e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(errorResponse);
+        }
+    }
+
+    /**
+     * 重建知识库索引：重新分片并写入向量 + 关键词两路索引。
+     * 用于分片逻辑变更或文档批量更新后，一键重建已有文档的索引
+     * （indexSingleFile 会先按来源路径删除旧分片，因此是幂等覆盖）。
+     *
+     * @param path 可选，指定重建的目录；缺省使用配置的上传目录
+     */
+    @PostMapping("/api/reindex")
+    public ResponseEntity<?> reindex(@RequestParam(value = "path", required = false) String path) {
+        try {
+            String targetPath = (path != null && !path.trim().isEmpty())
+                    ? path : fileUploadConfig.getPath();
+            logger.info("触发知识库重建索引，目录: {}", targetPath);
+
+            VectorIndexService.IndexingResult result = vectorIndexService.indexDirectory(targetPath);
+
+            Map<String, Object> data = new HashMap<>();
+            data.put("directory", result.getDirectoryPath());
+            data.put("totalFiles", result.getTotalFiles());
+            data.put("successCount", result.getSuccessCount());
+            data.put("failCount", result.getFailCount());
+            data.put("durationMs", result.getDurationMs());
+            data.put("failedFiles", result.getFailedFiles());
+
+            ApiResponse<Map<String, Object>> apiResponse = new ApiResponse<>();
+            apiResponse.setCode(result.isSuccess() ? 200 : 500);
+            apiResponse.setMessage(result.isSuccess() ? "success" : "部分文件索引失败");
+            apiResponse.setData(data);
+
+            return ResponseEntity.ok(apiResponse);
+        } catch (Exception e) {
+            logger.error("重建索引失败", e);
+            ApiResponse<String> errorResponse = new ApiResponse<>();
+            errorResponse.setCode(500);
+            errorResponse.setMessage("重建索引失败: " + e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(errorResponse);
         }

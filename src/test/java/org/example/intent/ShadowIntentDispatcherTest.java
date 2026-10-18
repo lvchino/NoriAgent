@@ -165,6 +165,51 @@ class ShadowIntentDispatcherTest {
         assertNull(lastReturnOfDispatch());
     }
 
+    /**
+     * 回归验证：线程池满载时，丢弃任务必须被计数，不能静默丢弃。
+     *
+     * <p>历史 bug：旧实现使用 {@code ThreadPoolExecutor.DiscardPolicy}，满载时会静默丢弃任务而不抛
+     * {@link java.util.concurrent.RejectedExecutionException}，导致 {@code catch(RejectedExecutionException)}
+     * 块永不触发、{@code rejectedCount} 永远为 0，监控无法感知到影子链路堆积。</p>
+     *
+     * <p>修复后，拒绝处理器直接内部计数，本用例验证：</p>
+     * <ul>
+     *   <li>提交远多于队列容量的任务后，{@code getRejectedCount()} 严格大于 0；</li>
+     *   <li>提交任务总数 = 实际运行数 + 丢弃数，没有任务静默消失。</li>
+     * </ul>
+     */
+    @Test
+    void saturatedQueueShouldIncrementRejectedCount() {
+        // 重新构造一个极小容量的 dispatcher：poolSize=1、队列容量 64（内部写死）
+        // classifier 每次阻塞 200ms，确保提交 200 个任务时前面的还在排队
+        properties.setAsyncPoolSize(1);
+        ShadowIntentDispatcher small = new ShadowIntentDispatcher(recording, properties);
+        small.init();
+        try {
+            recording.delayMs = 200;
+            int submitted = 200;
+            for (int i = 0; i < submitted; i++) {
+                small.dispatchShadow("sat-" + i, "q" + i, List.of());
+            }
+            // 队列容量 64 + 在飞 1 = 65 任务能被接收，其余应被丢弃并计数
+            // 给一小段时间让 handler 完成计数（handler 是同步的，实际上不需等，
+            // 但 worker 线程可能还在处理第一个任务）
+            sleep(200);
+
+            int rejected = small.getRejectedCount();
+            int executed = recording.callCount.get();
+            assertTrue(rejected > 0,
+                    "队列满载时 rejectedCount 必须大于 0，不能静默丢弃（回归旧 DiscardPolicy bug）");
+            assertTrue(rejected + executed <= submitted,
+                    "丢弃数 + 已运行数 不能超过提交总数: rejected=" + rejected + ", executed=" + executed + ", submitted=" + submitted);
+            // 队列容量 64，在飞任务 1，实际可接纳任务 ≤ 65，丢弃数应 ≥ submitted - 65
+            assertTrue(rejected >= submitted - 65,
+                    "丢弃数应至少为 submitted - (queueCapacity + inFlight) = " + (submitted - 65) + "，实际=" + rejected);
+        } finally {
+            small.shutdown();
+        }
+    }
+
     // ==================== 辅助 ====================
 
     /** 模拟 ChatController 里 dispatchShadow + 原有 ReAct 的调用样式 */

@@ -3,6 +3,8 @@ package org.example.agent.tool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.Getter;
 import lombok.Setter;
+import org.example.diagnosis.DiagnosisContext;
+import org.example.diagnosis.ProgressEvent;
 import org.example.dto.OpsExperience;
 import org.example.service.OpsExperienceService;
 import org.slf4j.Logger;
@@ -53,13 +55,33 @@ public class OpsExperienceTools {
             @ToolParam(description = "服务或资源名，如 payment-service，可为空") String service,
             @ToolParam(description = "当前症状描述，如 'CPU 使用率 92% 持续 25 分钟'，可为空") String symptom) {
 
+        DiagnosisContext ctx = DiagnosisContext.current();
+        if (ctx != null) {
+            ctx.emitTool(ProgressEvent.PHASE_RETRIEVE, TOOL_QUERY_OPS_EXPERIENCE, service,
+                    null, "正在检索已确认的历史运维经验", false);
+        }
+
         try {
+            long startNanos = System.nanoTime();
             List<OpsExperienceService.ExperienceMatch> matches =
                     opsExperienceService.search(alertType, service, symptom, 0, false);
+            long costMs = (System.nanoTime() - startNanos) / 1_000_000L;
 
             if (matches.isEmpty()) {
+                logger.info("[经验召回] 未命中已确认经验: alertType={}, service={}, symptom={}, 耗时={}ms",
+                        alertType, service, symptom, costMs);
                 return "{\"status\": \"no_confirmed_experience\", \"message\": \"没有找到已确认的相关历史运维经验。请基于实时指标、日志与内部文档继续分析，不要编造历史案例。\"}";
             }
+
+            // 可观测性：明确记录召回是否发生、是否高相关度命中（alertType 与 service 双匹配），供验证短路策略是否生效
+            double topScore = matches.stream()
+                    .mapToDouble(OpsExperienceService.ExperienceMatch::getScore).max().orElse(0.0);
+            boolean highRelevance = matches.stream()
+                    .anyMatch(m -> m.isAlertTypeMatched() && m.isServiceMatched());
+            logger.info("[经验召回] 命中 {} 条已确认经验: alertType={}, service={}, 最高相关度={}, "
+                            + "高相关度命中(alertType+service双匹配)={}, 耗时={}ms",
+                    matches.size(), alertType, service,
+                    Math.round(topScore * 1000.0) / 1000.0, highRelevance, costMs);
 
             List<ExperienceView> views = new ArrayList<>();
             for (OpsExperienceService.ExperienceMatch match : matches) {
@@ -82,13 +104,13 @@ public class OpsExperienceTools {
     }
 
     /**
-     * 将 Agent 诊断沉淀为候选经验（状态强制为 CANDIDATE，需人工确认后才会被检索为有效经验）
+     * 将 Agent 诊断沉淀为候选经验（状态强制为 CANDIDATE，需人工确认后才会被检索为有效经验）。
+     *
+     * <p><b>已不再作为 LLM 工具暴露</b>：调查循环内让 Planner 边查边写经验，每轮白白增加 3 次
+     * Tool Call LLM 往返（约 25~30s/轮），且 Replan 时造成脏数据重复入库。经验沉淀改由最终报告
+     * 生成后的 {@code DiagnosisExperienceExtractor} 抽取草稿、经前端确认（confirm-save）落库。
+     * 保留本方法供后端在后置阶段按需编程式调用。</p>
      */
-    @Tool(description = "Record the current incident diagnosis as a CANDIDATE ops experience for future reuse. " +
-            "The record is saved with status CANDIDATE (unverified) and will NOT be treated as a validated " +
-            "root cause or solution until a human confirms it via the experience management API. " +
-            "Call this at the end of an incident analysis with the observed evidence, suspected root cause and " +
-            "actions actually taken. Never include passwords, tokens or credentials in any field.")
     public String recordOpsExperienceCandidate(
             @ToolParam(description = "告警/事件类型，如 HighCPUUsage") String alertType,
             @ToolParam(description = "服务或资源名，如 payment-service") String service,

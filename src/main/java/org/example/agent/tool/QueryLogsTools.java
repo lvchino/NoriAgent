@@ -3,6 +3,8 @@ package org.example.agent.tool;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.Data;
+import org.example.diagnosis.DiagnosisContext;
+import org.example.diagnosis.ProgressEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.tool.annotation.Tool;
@@ -55,6 +57,27 @@ public class QueryLogsTools {
             "Call this tool first before querying logs to understand what log topics are available. " +
             "Returns a list of log topics with their names, descriptions, and example queries.")
     public String getAvailableLogTopics() {
+        // 诊断上下文内：无参主题列表做请求级幂等缓存
+        DiagnosisContext ctx = DiagnosisContext.current();
+        if (ctx != null) {
+            String cached = ctx.cacheGet(DiagnosisContext.LOG_TOPICS_CACHE_KEY);
+            if (cached != null) {
+                ctx.emitTool(ProgressEvent.PHASE_COLLECT, TOOL_GET_AVAILABLE_LOG_TOPICS, null,
+                        "命中缓存", "复用已获取的日志主题列表", true);
+                return cached;
+            }
+            ctx.emitTool(ProgressEvent.PHASE_COLLECT, TOOL_GET_AVAILABLE_LOG_TOPICS, null,
+                    null, "正在获取可用日志主题列表", false);
+        }
+
+        String jsonResult = getAvailableLogTopicsInternal();
+        if (ctx != null && jsonResult != null && !jsonResult.contains("\"success\":false")) {
+            ctx.cachePut(DiagnosisContext.LOG_TOPICS_CACHE_KEY, jsonResult);
+        }
+        return jsonResult;
+    }
+
+    private String getAvailableLogTopicsInternal() {
         logger.info("获取可用的日志主题列表");
         
         try {
@@ -167,7 +190,22 @@ public class QueryLogsTools {
         int actualLimit = (limit == null || limit <= 0) ? 20 : Math.min(limit, 100);
         
         String safeQuery = query == null ? "" : query;
-        
+
+        // 诊断上下文内：相同参数的日志查询做请求级幂等缓存，Replan 重查直接秒回
+        DiagnosisContext ctx = DiagnosisContext.current();
+        String cacheKey = null;
+        if (ctx != null) {
+            cacheKey = "logs:" + (region == null ? "" : region) + "|" + (logTopic == null ? "" : logTopic)
+                    + "|" + safeQuery + "|" + actualLimit;
+            String cached = ctx.cacheGet(cacheKey);
+            if (cached != null) {
+                ctx.emitTool(ProgressEvent.PHASE_COLLECT, TOOL_QUERY_LOGS, logTopic,
+                        "命中缓存", "复用已查询的日志：" + logTopic, true);
+                return cached;
+            }
+            ctx.emitTool(ProgressEvent.PHASE_COLLECT, TOOL_QUERY_LOGS, logTopic,
+                    safeQuery.isBlank() ? null : safeQuery, "正在查询日志主题：" + logTopic, false);
+        }
 
         try {
             List<LogEntry> logEntries;
@@ -193,7 +231,11 @@ public class QueryLogsTools {
             
             String jsonResult = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(output);
             logger.info("日志查询完成: 找到 {} 条日志", logEntries.size());
-            
+
+            // 正常构建的结果（含空结果）写入缓存，保证 Replan 期间同参数不重复查询
+            if (ctx != null && cacheKey != null) {
+                ctx.cachePut(cacheKey, jsonResult);
+            }
             return jsonResult;
             
         } catch (Exception e) {

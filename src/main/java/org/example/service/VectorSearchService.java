@@ -3,15 +3,22 @@ package org.example.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.milvus.client.MilvusServiceClient;
+import io.milvus.grpc.QueryResults;
 import io.milvus.grpc.SearchResults;
 import io.milvus.param.R;
+import io.milvus.param.RpcStatus;
+import io.milvus.param.collection.LoadCollectionParam;
+import io.milvus.param.dml.QueryParam;
 import io.milvus.param.dml.SearchParam;
+import io.milvus.response.QueryResultsWrapper;
 import io.milvus.response.SearchResultsWrapper;
 import lombok.Getter;
 import lombok.Setter;
 import org.example.config.HybridSearchProperties;
 import org.example.constant.MilvusConstants;
 import org.example.dto.KeywordChunk;
+import org.example.diagnosis.DiagnosisContext;
+import org.example.diagnosis.ProgressEvent;
 import org.example.search.Bm25Index;
 import org.example.search.RrfFusion;
 import org.slf4j.Logger;
@@ -24,8 +31,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 向量搜索服务
@@ -39,6 +48,12 @@ public class VectorSearchService {
     private static final Logger logger = LoggerFactory.getLogger(VectorSearchService.class);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** 判定"仅标题/正文过薄"分片的最小正文字符数：低于此值的分片不足以独立作答 */
+    private static final int THIN_CHUNK_MIN_CHARS = 40;
+
+    /** 命中薄分片（如光杆标题块）时，向后补取的同源相邻分片数量上限 */
+    private static final int THIN_EXPAND_FORWARD_WINDOW = 4;
 
     @Autowired
     private MilvusServiceClient milvusClient;
@@ -60,10 +75,205 @@ public class VectorSearchService {
      * @return 搜索结果列表
      */
     public List<SearchResult> searchSimilarDocuments(String query, int topK) {
-        if (hybridProperties != null && hybridProperties.isEnabled()) {
-            return searchHybrid(query, topK);
+        // 诊断上下文内：相同 query+topK 的检索做请求级幂等缓存，避免 Replan 重复向量化与 Milvus 检索
+        DiagnosisContext ctx = DiagnosisContext.current();
+        String cacheKey = null;
+        if (ctx != null) {
+            cacheKey = "retrieve:" + topK + "|" + (query == null ? "" : query);
+            Object cached = ctx.cacheObjGet(cacheKey);
+            if (cached instanceof List) {
+                @SuppressWarnings("unchecked")
+                List<SearchResult> hit = (List<SearchResult>) cached;
+                ctx.emitTool(ProgressEvent.PHASE_RETRIEVE, "queryInternalDocs", summarize(query),
+                        "命中缓存", "复用已检索的知识库内容", true);
+                return hit;
+            }
+            ctx.emitTool(ProgressEvent.PHASE_RETRIEVE, "queryInternalDocs", summarize(query),
+                    null, "正在检索内部文档知识库", false);
         }
-        return searchVectorOnly(query, topK);
+
+        List<SearchResult> results = (hybridProperties != null && hybridProperties.isEnabled())
+                ? searchHybrid(query, topK)
+                : searchVectorOnly(query, topK);
+        // 检索层兼底：命中"仅标题/正文过薄"的分片时，自动向后补取其正文分片，
+        // 避免把"只有标题、没有内容"的证据直接交给模型（模型会据此拒答或凭空补写）
+        List<SearchResult> expanded = expandThinResults(results);
+        if (ctx != null && cacheKey != null && expanded != null) {
+            ctx.cacheObjPut(cacheKey, expanded);
+        }
+        return expanded;
+    }
+
+    /** 截取查询摘要用于进度展示，避免超长 query 刷屏 */
+    private static String summarize(String query) {
+        if (query == null || query.isBlank()) {
+            return null;
+        }
+        String trimmed = query.trim();
+        return trimmed.length() <= 40 ? trimmed : trimmed.substring(0, 40) + "…";
+    }
+
+    /**
+     * 检索层证据兼底：若召回结果中存在"仅标题/正文过薄"的分片，依据其稳定块 ID
+     * 向后补取同一文档的相邻分片（即标题下的正文），使交给模型的证据尽量完整。
+     * 补取到的分片追加到结果尾部并按块 ID 去重；仅做单层扩展，不对补取到的分片再递归扩展。
+     */
+    private List<SearchResult> expandThinResults(List<SearchResult> results) {
+        if (results == null || results.isEmpty()) {
+            return results;
+        }
+
+        Set<String> presentIds = new LinkedHashSet<>();
+        for (SearchResult r : results) {
+            if (r.getId() != null) {
+                presentIds.add(r.getId());
+            }
+        }
+
+        List<SearchResult> expanded = new ArrayList<>(results);
+        for (SearchResult r : results) {
+            if (!isThinContent(r.getContent())) {
+                continue;
+            }
+
+            String source = null;
+            int chunkIndex = -1;
+            try {
+                if (r.getMetadata() != null && !r.getMetadata().isEmpty()) {
+                    JsonNode meta = MAPPER.readTree(r.getMetadata());
+                    if (meta.hasNonNull("_source")) {
+                        source = meta.get("_source").asText();
+                    }
+                    if (meta.hasNonNull("chunkIndex")) {
+                        chunkIndex = meta.get("chunkIndex").asInt();
+                    }
+                }
+            } catch (Exception e) {
+                logger.debug("薄分片 metadata 解析失败, 跳过补取: {}", e.getMessage());
+            }
+            if (source == null || chunkIndex < 0) {
+                continue;
+            }
+
+            // 依据稳定块 ID 计算其后相邻分片，按主键补取
+            List<String> neighborIds = new ArrayList<>();
+            for (int k = chunkIndex + 1; k <= chunkIndex + THIN_EXPAND_FORWARD_WINDOW; k++) {
+                String nid = VectorIndexService.computeChunkId(source, k);
+                if (presentIds.add(nid)) {
+                    neighborIds.add(nid);
+                }
+            }
+            if (neighborIds.isEmpty()) {
+                continue;
+            }
+
+            List<SearchResult> neighbors = fetchChunksByIds(neighborIds);
+            for (SearchResult n : neighbors) {
+                n.setMatchedBy("expand");
+                n.setRetrievalNote("检索层兼底: 由标题/过薄分片向后补取的正文");
+                expanded.add(n);
+            }
+            logger.info("检索层兼底: 命中标题/过薄分片(title={}, id={}), 向后补取 {} 个正文分片",
+                    r.getTitle(), r.getId(), neighbors.size());
+        }
+        return expanded;
+    }
+
+    /**
+     * 按主键 ID 批量查询分片（用于薄分片补取）。任何失败都降级为空列表，不影响主检索流程。
+     */
+    private List<SearchResult> fetchChunksByIds(List<String> ids) {
+        List<SearchResult> out = new ArrayList<>();
+        if (ids == null || ids.isEmpty()) {
+            return out;
+        }
+        try {
+            // query 需要 collection 已加载（65535 表示已加载，不是错误）
+            R<RpcStatus> loadResponse = milvusClient.loadCollection(
+                    LoadCollectionParam.newBuilder()
+                            .withCollectionName(MilvusConstants.MILVUS_COLLECTION_NAME)
+                            .build());
+            if (loadResponse.getStatus() != 0 && loadResponse.getStatus() != 65535) {
+                logger.warn("补取分片前加载 collection 失败: {}", loadResponse.getMessage());
+                return out;
+            }
+
+            StringBuilder in = new StringBuilder();
+            for (int i = 0; i < ids.size(); i++) {
+                if (i > 0) {
+                    in.append(", ");
+                }
+                in.append("\"").append(ids.get(i)).append("\"");
+            }
+
+            QueryParam queryParam = QueryParam.newBuilder()
+                    .withCollectionName(MilvusConstants.MILVUS_COLLECTION_NAME)
+                    .withExpr("id in [" + in + "]")
+                    .withOutFields(List.of("id", "content", "metadata"))
+                    .withLimit((long) ids.size())
+                    .build();
+
+            R<QueryResults> response = milvusClient.query(queryParam);
+            if (response.getStatus() != 0) {
+                logger.warn("补取相邻分片查询失败: {}", response.getMessage());
+                return out;
+            }
+
+            QueryResultsWrapper wrapper = new QueryResultsWrapper(response.getData());
+            for (QueryResultsWrapper.RowRecord record : wrapper.getRowRecords()) {
+                SearchResult sr = new SearchResult();
+                sr.setId(String.valueOf(record.get("id")));
+                Object contentObj = record.get("content");
+                sr.setContent(contentObj == null ? "" : contentObj.toString());
+                Object metaObj = record.get("metadata");
+                if (metaObj != null) {
+                    sr.setMetadata(metaObj.toString());
+                }
+                enrichFromMetadata(sr);
+                out.add(sr);
+            }
+        } catch (Exception e) {
+            logger.warn("补取相邻分片异常, 已降级跳过: {}", e.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * 判断分片内容是否"过薄"：为空、仅标题行（如 "## 排查步骤"）、或正文字符数过少。
+     * 这类分片不足以独立回答问题，需要向后补取正文。
+     */
+    public static boolean isThinContent(String content) {
+        if (content == null) {
+            return true;
+        }
+        String trimmed = content.trim();
+        if (trimmed.isEmpty()) {
+            return true;
+        }
+        if (trimmed.startsWith("#")) {
+            int nl = trimmed.indexOf('\n');
+            // 只有一行标题，或标题外无正文
+            if (nl < 0 || trimmed.substring(nl + 1).trim().isEmpty()) {
+                return true;
+            }
+        }
+        return trimmed.length() < THIN_CHUNK_MIN_CHARS;
+    }
+
+    /**
+     * 检索结果是否包含足以回答问题的实质内容：至少存在一个非"过薄"分片。
+     * 供 RagService 在补取后做证据充分性判定。
+     */
+    public static boolean hasSufficientEvidence(List<SearchResult> results) {
+        if (results == null || results.isEmpty()) {
+            return false;
+        }
+        for (SearchResult r : results) {
+            if (!isThinContent(r.getContent())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -75,7 +285,7 @@ public class VectorSearchService {
      */
     public List<SearchResult> searchVectorOnly(String query, int topK) {
         try {
-            logger.info("开始搜索相似文档, 查询: {}, topK: {}", query, topK);
+            logger.debug("开始搜索相似文档, 查询: {}, topK: {}", query, topK);
 
             // 1. 将查询文本向量化
             List<Float> queryVector = embeddingService.generateQueryVector(query);
@@ -120,7 +330,7 @@ public class VectorSearchService {
                 results.add(result);
             }
 
-            logger.info("搜索完成, 找到 {} 个相似文档", results.size());
+            logger.debug("搜索完成, 找到 {} 个相似文档", results.size());
             return results;
 
         } catch (Exception e) {

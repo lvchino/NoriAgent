@@ -10,6 +10,10 @@ import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import lombok.Getter;
 import lombok.Setter;
 import org.example.intent.ShadowIntentDispatcher;
+import org.example.router.AccumulatingChatStreamSink;
+import org.example.router.ChatRouter;
+import org.example.router.RoutingResult;
+import org.example.router.SseChatStreamSink;
 import org.example.service.AiOpsService;
 import org.example.service.ChatService;
 import org.slf4j.Logger;
@@ -57,6 +61,15 @@ public class ChatController {
     @Autowired
     private ShadowIntentDispatcher shadowIntentDispatcher;
 
+    /**
+     * 统一聊天路由器。
+     * 仅当 {@code intent.classifier.enabled=true} 且 {@code routing-enabled=true} 时激活，
+     * 把 /chat、/chat_stream 按意图分流到 DOC_QA(RAG) / LIVE_QA(ReAct) / DIAG_TASK(诊断) / CLARIFY。
+     * 未激活时控制器保持原有 ReAct 链路 + 影子分类，行为完全不变；/ai_ops 永不经过路由器。
+     */
+    @Autowired
+    private ChatRouter chatRouter;
+
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
     // 存储会话信息
@@ -86,6 +99,20 @@ public class ChatController {
             // 获取历史消息
             List<Map<String, String>> history = session.getHistory();
             logger.info("会话历史消息对数: {}", history.size() / 2);
+
+            // 正式路由激活时：走 ChatRouter 三路分流（内部已做同步分类 + 降级），不再旁路影子分类
+            if (chatRouter.isRoutingActive()) {
+                AccumulatingChatStreamSink sink = new AccumulatingChatStreamSink();
+                RoutingResult result = chatRouter.route(request.getId(), request.getQuestion(), history, sink);
+                String answer = sink.getFullAnswer();
+                boolean failed = sink.hasError() && answer.isEmpty();
+                String finalAnswer = failed ? sink.getErrorMessage() : answer;
+                session.addMessage(request.getQuestion(), finalAnswer);
+                logger.info("[chat] routed chain={} intent={} degraded={} success={}",
+                        result.getChain(), result.getRoutedIntent(), result.isDegraded(), result.isSuccess());
+                return ResponseEntity.ok(ApiResponse.success(
+                        failed ? ChatResponse.error(finalAnswer) : ChatResponse.success(finalAnswer)));
+            }
 
             // 影子模式：旁路触发意图分类（异步、不阻塞、不改变执行链路）
             shadowIntentDispatcher.dispatchShadow(request.getId(), request.getQuestion(), history);
@@ -153,7 +180,20 @@ public class ChatController {
      */
     @PostMapping(value = "/chat_stream", produces = "text/event-stream;charset=UTF-8")
     public SseEmitter chatStream(@RequestBody ChatRequest request) {
-        SseEmitter emitter = new SseEmitter(300000L); // 5分钟超时
+        // 超时提高到 10 分钟：路由激活后 DIAG_TASK 会走多 Agent 诊断，耗时与 /ai_ops 相当
+        SseEmitter emitter = new SseEmitter(600000L);
+
+        // 注册生命周期回调：让「连接何时、因何关闭」在日志中可见。
+        // onCompletion 可能因正常结束、超时或网络错误触发，本身不能单独说明原因，需结合 onTimeout/onError 判断。
+        final String sseSessionId = request.getId();
+        final long sseStartMs = System.currentTimeMillis();
+        emitter.onTimeout(() -> logger.warn("[sse] 异步请求超时(onTimeout)，已执行 {}s，session={}",
+                (System.currentTimeMillis() - sseStartMs) / 1000, sseSessionId));
+        emitter.onError(e -> logger.warn("[sse] 连接错误(onError)，已执行 {}s，session={}, err={}",
+                (System.currentTimeMillis() - sseStartMs) / 1000, sseSessionId,
+                e == null ? "-" : e.getClass().getSimpleName()));
+        emitter.onCompletion(() -> logger.info("[sse] 连接结束(onCompletion，正常完成或容器关闭)，已执行 {}s，session={}",
+                (System.currentTimeMillis() - sseStartMs) / 1000, sseSessionId));
 
         // 参数校验
         if (request.getQuestion() == null || request.getQuestion().trim().isEmpty()) {
@@ -177,6 +217,60 @@ public class ChatController {
                 // 获取历史消息
                 List<Map<String, String>> history = session.getHistory();
                 logger.info("ReactAgent 会话历史消息对数: {}", history.size() / 2);
+
+                // 正式路由激活时：走 ChatRouter 三路分流，统一通过 SseChatStreamSink 输出
+                if (chatRouter.isRoutingActive()) {
+                    SseChatStreamSink.SseMessageFactory factory = new SseChatStreamSink.SseMessageFactory() {
+                        @Override
+                        public Object content(String data) {
+                            return SseMessage.content(data);
+                        }
+
+                        @Override
+                        public Object progress(String stage) {
+                            return SseMessage.progress(stage);
+                        }
+
+                        @Override
+                        public Object progressEvent(String json) {
+                            return SseMessage.progressEvent(json);
+                        }
+
+                        @Override
+                        public Object error(String message) {
+                            return SseMessage.error(message);
+                        }
+
+                        @Override
+                        public Object experience(String data) {
+                            return SseMessage.experience(data);
+                        }
+
+                        @Override
+                        public Object heartbeat(long elapsedSeconds) {
+                            return SseMessage.heartbeat(elapsedSeconds);
+                        }
+
+                        @Override
+                        public Object done() {
+                            return SseMessage.done();
+                        }
+                    };
+                    SseChatStreamSink sink = new SseChatStreamSink(emitter, factory);
+                    RoutingResult result = chatRouter.route(request.getId(), request.getQuestion(), history, sink);
+                    session.addMessage(request.getQuestion(), result.getFullAnswer());
+                    int answerLen = result.getFullAnswer() == null ? 0 : result.getFullAnswer().length();
+                    boolean sseDelivered = !sink.isUnavailable();
+                    // 分离记录：链路是否在「后端」成功，与内容是否「送达前端」是两件事，不再用一个 success 混称
+                    logger.info("[chat_stream] routed chain={} intent={} degraded={} chainSuccess={} answerLen={} sseDelivered={}",
+                            result.getChain(), result.getRoutedIntent(), result.isDegraded(),
+                            result.isSuccess(), answerLen, sseDelivered);
+                    if (!sseDelivered) {
+                        logger.warn("[chat_stream] 后端已生成内容(chainSuccess={}, answerLen={})，但 SSE 连接不可用，前端可能未收到 session={}",
+                                result.isSuccess(), answerLen, request.getId());
+                    }
+                    return;
+                }
 
                 // 影子模式：旁路触发意图分类（异步、不阻塞 SSE，不改变执行链路）
                 shadowIntentDispatcher.dispatchShadow(request.getId(), request.getQuestion(), history);
@@ -583,7 +677,7 @@ public class ChatController {
     @Setter
     @Getter
     public static class SseMessage {
-        private String type;  // content: 内容块, error: 错误, done: 完成
+        private String type;  // content: 内容块, progress: 阶段进度, error: 错误, done: 完成
         private String data;
 
         public static SseMessage content(String data) {
@@ -593,10 +687,41 @@ public class ChatController {
             return message;
         }
 
+        public static SseMessage progress(String stage) {
+            SseMessage message = new SseMessage();
+            message.setType("progress");
+            message.setData(stage);
+            return message;
+        }
+
+        /** 结构化进度事件：data 为 {@code ProgressEvent} 的 JSON 字符串，type 仍为 progress（前端解析失败可回退纯文本） */
+        public static SseMessage progressEvent(String json) {
+            SseMessage message = new SseMessage();
+            message.setType("progress");
+            message.setData(json);
+            return message;
+        }
+
+        /** 心跳：data 为已执行秒数，type=heartbeat，前端据此更新「已执行 Xs」计时器 */
+        public static SseMessage heartbeat(long elapsedSeconds) {
+            SseMessage message = new SseMessage();
+            message.setType("heartbeat");
+            message.setData(String.valueOf(elapsedSeconds));
+            return message;
+        }
+
         public static SseMessage error(String errorMessage) {
             SseMessage message = new SseMessage();
             message.setType("error");
             message.setData(errorMessage);
+            return message;
+        }
+
+        /** 经验草稿事件：data 为草稿数组的 JSON 字符串，供前端弹窗确认沉淀 */
+        public static SseMessage experience(String data) {
+            SseMessage message = new SseMessage();
+            message.setType("experience");
+            message.setData(data);
             return message;
         }
 

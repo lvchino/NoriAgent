@@ -43,6 +43,28 @@ public class OpsExperienceController {
     }
 
     /**
+     * 一键保存并确认（前端诊断沉淀入口）。
+     * 用户在前端核对/编辑诊断草稿后点击「沉淀为经验」，视为人工确认，
+     * 因此一步落为 CONFIRMED（可立即被 queryOpsExperience 召回用于重复故障）。
+     * 内部仍遵循「saveCandidate → confirm」两步，保留 confirm 为唯一状态升级入口的不变式。
+     */
+    @PostMapping("/confirm-save")
+    public ResponseEntity<ApiResponse<ConfirmSaveResult>> confirmSave(@RequestBody OpsExperience draft) {
+        try {
+            OpsExperienceService.SaveResult saved = opsExperienceService.saveCandidate(draft);
+            OpsExperience confirmed = opsExperienceService.confirm(
+                    saved.getExperience().getId(), "前端诊断沉淀确认");
+            return ResponseEntity.ok(ApiResponse.success(
+                    new ConfirmSaveResult(confirmed, saved.isDeduplicated(), confirmed.getId())));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.ok(ApiResponse.error(e.getMessage()));
+        } catch (Exception e) {
+            logger.error("保存并确认经验失败", e);
+            return ResponseEntity.ok(ApiResponse.error("沉淀失败: " + e.getMessage()));
+        }
+    }
+
+    /**
      * 列出经验（可按状态过滤：CANDIDATE / CONFIRMED / REJECTED / EXPIRED）
      */
     @GetMapping
@@ -172,6 +194,24 @@ public class OpsExperienceController {
         private Integer topK;
         /** 是否包含未确认的候选经验（默认 false，只返回已确认经验） */
         private Boolean includeCandidates;
+    }
+
+    /**
+     * confirm-save 结果：区分「新增候选后确认」与「合并更新到已有经验」，
+     * 供前端给出不同的保存状态反馈。
+     */
+    @Getter
+    public static class ConfirmSaveResult {
+        private final OpsExperience experience;
+        /** true=命中相似案例、合并更新到已有经验；false=新增候选后确认 */
+        private final boolean merged;
+        private final String id;
+
+        public ConfirmSaveResult(OpsExperience experience, boolean merged, String id) {
+            this.experience = experience;
+            this.merged = merged;
+            this.id = id;
+        }
     }
 
     /**

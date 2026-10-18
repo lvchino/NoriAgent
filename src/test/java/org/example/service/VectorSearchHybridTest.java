@@ -1,6 +1,7 @@
 package org.example.service;
 
 import org.example.config.HybridSearchProperties;
+import org.example.diagnosis.DiagnosisContext;
 import org.example.dto.KeywordChunk;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -22,6 +24,8 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -180,5 +184,28 @@ class VectorSearchHybridTest {
         assertEquals(1, results.size());
         assertEquals("vector", results.get(0).getMatchedBy());
         assertNull(results.get(0).getRrfScore());
+    }
+
+    /**
+     * 诊断上下文激活时，相同 query+topK 的检索必须命中请求级幂等缓存，
+     * 避免 Replan 第二轮重复向量化与 Milvus 检索；未激活时行为不变（见其它用例）。
+     */
+    @Test
+    void activeContextShouldCacheSameQueryAndSkipSecondRetrieval() {
+        properties.setEnabled(false); // 走纯向量路，隔离关键词依赖
+        VectorSearchService service = spyService(keywordIndexService);
+        doReturn(List.of(vectorHit("chunk-a", 0.12f, "向量召回的 CPU 处理文档")))
+                .when(service).searchVectorOnly(anyString(), anyInt());
+
+        DiagnosisContext.begin(null, null);
+        try {
+            List<VectorSearchService.SearchResult> first = service.searchSimilarDocuments("payment-service", 3);
+            List<VectorSearchService.SearchResult> second = service.searchSimilarDocuments("payment-service", 3);
+            assertEquals(1, first.size());
+            assertSame(first, second, "同上下文相同 query+topK 必须命中缓存，复用同一结果引用");
+            verify(service, times(1)).searchVectorOnly(anyString(), anyInt());
+        } finally {
+            DiagnosisContext.end();
+        }
     }
 }

@@ -56,6 +56,15 @@ public class DocumentChunkService {
     }
 
     /**
+     * 分节时作为边界的最大标题级别。
+     * 只有该级别及以上的标题（# / ##）才开启新章节；### 及更深的子标题连同其正文
+     * 一并归属到当前父章节，避免出现"只有标题、没有正文"的空分片。
+     * 例如 ## 排查步骤 的正文全部写在 ### 步骤N 子标题下，若按每级标题切分，
+     * "## 排查步骤"会变成一个光杆标题分片，真正的步骤内容却被切到别的分片里。
+     */
+    private static final int SECTION_HEADING_LEVEL = 2;
+
+    /**
      * 按照 Markdown 标题分割文档
      */
     private List<Section> splitByHeadings(String content) {
@@ -69,12 +78,16 @@ public class DocumentChunkService {
         String currentTitle = null;
 
         while (matcher.find()) {
+            // 更深的子标题（### 及以下）不作为分节边界，
+            // 让其连同正文随父章节进入同一分片
+            if (matcher.group(1).length() > SECTION_HEADING_LEVEL) {
+                continue;
+            }
+
             // 保存上一个章节
             if (lastEnd < matcher.start()) {
-                String sectionContent = content.substring(lastEnd, matcher.start()).trim();
-                if (!sectionContent.isEmpty()) {
-                    sections.add(new Section(currentTitle, sectionContent, lastEnd));
-                }
+                addSectionIfMeaningful(sections, currentTitle,
+                        content.substring(lastEnd, matcher.start()), lastEnd);
             }
 
             // 更新当前标题
@@ -84,10 +97,7 @@ public class DocumentChunkService {
 
         // 添加最后一个章节
         if (lastEnd < content.length()) {
-            String sectionContent = content.substring(lastEnd).trim();
-            if (!sectionContent.isEmpty()) {
-                sections.add(new Section(currentTitle, sectionContent, lastEnd));
-            }
+            addSectionIfMeaningful(sections, currentTitle, content.substring(lastEnd), lastEnd);
         }
 
         // 如果没有找到任何标题，将整个文档作为一个章节
@@ -96,6 +106,31 @@ public class DocumentChunkService {
         }
 
         return sections;
+    }
+
+    /**
+     * 仅当章节除标题行外还有实质正文时才加入分节列表，
+     * 过滤掉"光杆标题"分片（如文档主标题下方紧跟子标题的情况）。
+     */
+    private void addSectionIfMeaningful(List<Section> sections, String title,
+                                        String rawContent, int startIndex) {
+        String sectionContent = rawContent.trim();
+        if (sectionContent.isEmpty() || !hasBodyBeyondHeading(sectionContent)) {
+            return;
+        }
+        sections.add(new Section(title, sectionContent, startIndex));
+    }
+
+    /**
+     * 判断章节内容除首行标题外是否还有实质正文。
+     */
+    private boolean hasBodyBeyondHeading(String sectionContent) {
+        int newline = sectionContent.indexOf('\n');
+        if (newline < 0) {
+            // 只有一行：若该行本身就是标题，则视为无正文
+            return !sectionContent.startsWith("#");
+        }
+        return !sectionContent.substring(newline + 1).trim().isEmpty();
     }
 
     /**

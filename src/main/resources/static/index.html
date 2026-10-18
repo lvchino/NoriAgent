@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>智能OnCall助手</title>
+    <title>NoriAgent</title>
     <link rel="stylesheet" href="styles.css">
     <!-- Markdown 渲染库 -->
     <script src="https://cdn.jsdelivr.net/npm/marked@11.1.1/marked.min.js"></script>
@@ -16,7 +16,12 @@
         <!-- 左侧边栏 -->
         <aside class="sidebar">
             <div class="sidebar-header">
-                <h2 class="sidebar-title">智能OnCall助手</h2>
+                <h2 class="sidebar-title">NoriAgent</h2>
+                <button class="sidebar-toggle-btn" id="sidebarCollapseBtn" title="收起侧边栏" aria-label="收起侧边栏">
+                    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M14 6L8 12L14 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </button>
             </div>
             
             <div class="sidebar-content">
@@ -41,17 +46,17 @@
 
         <!-- 主内容区域 -->
         <main class="main-content">
-            <button class="ai-ops-top-btn" id="aiOpsSidebarBtn">
+            <button class="sidebar-expand-btn" id="sidebarExpandBtn" title="展开侧边栏" aria-label="展开侧边栏">
                 <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                    <path d="M2 17L12 22L22 17" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                    <path d="M2 12L12 17L22 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M10 6L16 12L10 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
-                <span>AI Ops</span>
             </button>
             <div class="chat-container">
                 <div class="welcome-greeting" id="welcomeGreeting">
-                    <p>你好！我是智能Oncall小助手</p>
+                    <div class="welcome-mark" aria-hidden="true">✦</div>
+                    <p class="welcome-eyebrow">NORIAGENT · 智能运维助手</p>
+                    <h1 class="welcome-title">从问题出发，找到下一步。</h1>
+                    <p class="welcome-description">查阅运维手册、了解当前告警，或发起多步诊断。<br>把线索交给 Nori，一起把问题查清楚。</p>
                 </div>
                 <div class="chat-messages" id="chatMessages">
                 </div>
@@ -59,7 +64,7 @@
                 <div class="chat-input-container">
                     <div class="input-group-wrapper">
                         <div class="input-wrapper">
-                            <input type="text" id="messageInput" placeholder="问问智能OnCall助手" maxlength="1000" class="message-input">
+                            <input type="text" id="messageInput" placeholder="问问 NoriAgent" maxlength="1000" class="message-input">
                             <div class="input-bottom-bar">
                                 <div class="tools-btn-wrapper">
                                     <button class="tools-btn" id="toolsBtn" title="更多选项">
@@ -81,21 +86,21 @@
                                 <div class="right-actions">
                                     <div class="mode-selector-wrapper">
                                         <button class="mode-selector-btn" id="modeSelectorBtn">
-                                            <span id="currentModeText">快速</span>
+                                            <span id="currentModeText">流式</span>
                                             <svg class="dropdown-arrow" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
                                                 <path d="M6 9L12 15L18 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                                             </svg>
                                         </button>
                                         <div class="mode-dropdown" id="modeDropdown">
                                             <div class="dropdown-header">选择对话方式</div>
-                                            <div class="dropdown-item active" data-mode="quick">
+                                            <div class="dropdown-item" data-mode="quick">
                                                 <div class="dropdown-item-main">
                                                     <span>快速</span>
                                                     <span class="badge-new">新</span>
                                                 </div>
                                                 <div class="dropdown-item-sub">快速对话</div>
                                             </div>
-                                            <div class="dropdown-item" data-mode="stream">
+                                            <div class="dropdown-item active" data-mode="stream">
                                                 <div class="dropdown-item-main">
                                                     <span>流式</span>
                                                 </div>
@@ -112,6 +117,26 @@
                             </div>
                         </div>
                     </div>
+                    <section class="example-prompts" aria-label="示例问题">
+                        <p class="example-prompts-label">不知道从哪里开始？试试这样问</p>
+                        <div class="example-prompts-list">
+                            <button type="button" class="example-prompt" data-prompt="运维手册中，HighCPUUsage 告警有哪些排查步骤？">
+                                <span class="example-prompt-icon example-prompt-icon-doc" aria-hidden="true">文</span>
+                                <span class="example-prompt-copy"><strong>查运维文档</strong><span>运维手册中，HighCPUUsage 告警有哪些排查步骤？</span></span>
+                                <span class="example-prompt-arrow" aria-hidden="true">↗</span>
+                            </button>
+                            <button type="button" class="example-prompt" data-prompt="现在有哪些活动告警？">
+                                <span class="example-prompt-icon example-prompt-icon-live" aria-hidden="true">查</span>
+                                <span class="example-prompt-copy"><strong>看实时告警</strong><span>现在有哪些活动告警？</span></span>
+                                <span class="example-prompt-arrow" aria-hidden="true">↗</span>
+                            </button>
+                            <button type="button" class="example-prompt" data-prompt="分析当前所有活动告警，逐条排查并生成报告。">
+                                <span class="example-prompt-icon example-prompt-icon-diag" aria-hidden="true">诊</span>
+                                <span class="example-prompt-copy"><strong>生成诊断报告</strong><span>分析当前所有活动告警，逐条排查并生成报告。</span></span>
+                                <span class="example-prompt-arrow" aria-hidden="true">↗</span>
+                            </button>
+                        </div>
+                    </section>
                     <input type="file" id="fileInput" accept=".txt,.md,.markdown" style="display: none;">
                 </div>
             </div>

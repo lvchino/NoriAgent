@@ -8,6 +8,8 @@ import okhttp3.Request;
 import okhttp3.Response;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.example.diagnosis.DiagnosisContext;
+import org.example.diagnosis.ProgressEvent;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -59,6 +61,42 @@ public class QueryMetricsTools {
             "This tool retrieves all currently active/firing alerts including their labels, annotations, state, and values. " +
             "Use this tool when you need to check what alerts are currently firing, investigate alert conditions, or monitor alert status.")
     public String queryPrometheusAlerts() {
+        // 诊断上下文内：对无参的活动告警查询做请求级幂等缓存，避免路由与 Planner、以及 Replan 期间重复查询
+        DiagnosisContext ctx = DiagnosisContext.current();
+        if (ctx != null) {
+            String cached = ctx.cacheGet(DiagnosisContext.ALERTS_CACHE_KEY);
+            if (cached != null) {
+                logger.info("Prometheus 告警查询命中请求级缓存，直接复用");
+                ctx.emitTool(ProgressEvent.PHASE_COLLECT, TOOL_QUERY_PROMETHEUS_ALERTS, null,
+                        "命中缓存", "复用本次诊断已查询的活动告警", true);
+                return cached;
+            }
+            ctx.emitTool(ProgressEvent.PHASE_COLLECT, TOOL_QUERY_PROMETHEUS_ALERTS, null,
+                    null, "正在查询 Prometheus 活动告警", false);
+        }
+
+        String jsonResult = queryPrometheusAlertsInternal();
+
+        // 仅缓存成功结果，失败响应不入缓存以便后续重试
+        if (ctx != null && isSuccessJson(jsonResult)) {
+            ctx.cachePut(DiagnosisContext.ALERTS_CACHE_KEY, jsonResult);
+        }
+        return jsonResult;
+    }
+
+    /** 判断告警工具返回是否为 success=true（用于决定是否写入请求级缓存） */
+    private boolean isSuccessJson(String json) {
+        if (json == null) {
+            return false;
+        }
+        try {
+            return objectMapper.readTree(json).path("success").asBoolean(false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String queryPrometheusAlertsInternal() {
         logger.info("开始查询 Prometheus 活动告警, Mock模式: {}", mockEnabled);
         
         try {

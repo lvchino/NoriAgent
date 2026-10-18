@@ -26,7 +26,7 @@ spring:
       api-key: ${DASHSCOPE_API_KEY:your-api-key-here}  # 从环境变量读取或使用默认值
       chat:
         options:
-          model: qwen-plus-2025-07-28  # 默认文本对话模型，可按已开通的 DashScope 模型修改
+          model: qwen-plus  # 默认文本对话模型；原 qwen-plus-2025-07-28 快照对当前 DashScope Key 返回 404 Model not exist，改用稳定别名 qwen-plus
           timeout: 180000  # 超时时间180秒（3分钟）
       retry:
         max-attempts: 3  # 最大重试次数
@@ -39,7 +39,7 @@ spring:
     # 如果使用mock数据，请注释这部分内容
     mcp:
       client:
-        enabled: true
+        enabled: false                      # 关闭 MCP：占位符 SSE 端点(/sse/92XXXXXXXXb4) 会 404 导致启动失败；关闭时由 LocalToolConfig（@ConditionalOnProperty 条件装配）兜底一个空 ToolCallbackProvider，无需再手动指定 profile
         name: tencent-mcp-server
         version: 1.0.0
         request-timeout: 60s
@@ -66,7 +66,7 @@ document:
 # RAG 配置
 rag:
   top-k: 3  # 检索返回的最相似文档数量
-  model: "qwen-plus-2025-07-28"  # RAG 问答模型名称
+  model: "qwen-plus"  # RAG 问答模型名称；与 chat 模型一致，避免 qwen-plus-2025-07-28 快照 404
   hybrid:  # 混合检索（向量 + 关键词 BM25，RRF 融合）
     enabled: true                       # 关闭后退回纯向量检索
     vector-candidates: 10               # 向量路候选数（融合前）
@@ -87,11 +87,11 @@ ops:
 prometheus:
   base-url: http://localhost:9090
   timeout: 10  # 超时时间（秒）
-  mock-enabled: false  # 是否启用 Mock 模式（用于测试）
+  mock-enabled: true  # 是否启用 Mock 模式（用于测试）
 
 # CLS 云日志服务配置
 cls:
-  mock-enabled: false  # 是否启用 Mock 模式（用于测试，设为 true 返回与告警关联的模拟日志数据）
+  mock-enabled: true  # 是否启用 Mock 模式（用于测试，设为 true 返回与告警关联的模拟日志数据）
 
 # 入口意图识别（Jev / TypeSafe System One）
 # 当前仅支持「影子模式」：分类结果旁路记录到日志，不改变 /chat、/chat_stream 的 ReAct 执行链路，
@@ -100,15 +100,41 @@ cls:
 # 项目内枚举，非法值一律映射为 UNKNOWN + failed，不会直接决定程序流程。
 intent:
   classifier:
-    enabled: false                              # 主开关；未开启时完全跳过 Jev 调用
+    enabled: true                               # 主开关；已开启，启动时会真实调用决策模型（需先设置环境变量 DASHSCOPE_API_KEY）
     shadow-mode: true                           # 影子模式，仅记录不路由；当前实现只支持 true
-    base-url: https://api.typesafe.ai           # Jev API 基础地址
-    endpoint: /v1/systemone                     # systemone 端点
-    model: jev-latest                           # Jev 模型名
-    api-key: ${TYPESAFE_API_KEY:}               # 只从环境变量读取；不得写入源码或日志
+    # 改用阿里云百炼「决策模型」（TypeSafe System One 兼容协议，北京节点）：
+    # 原 api.typesafe.ai 直连对中文内容返回 451 区域封锁；百炼为中国区服务、中文可用，且复用已有 DASHSCOPE_API_KEY。
+    base-url: https://ws-g694ezu2316i980w.cn-beijing.maas.aliyuncs.com   # 百炼决策模型基础地址（业务空间 + 北京地域）
+    endpoint: /compatible-mode/v1/systemone     # 百炼 System One 兼容端点
+    model: decision-model-preview               # 百炼决策模型名
+    api-key: ${DASHSCOPE_API_KEY:}              # 复用 DashScope Key；只从环境变量读取，不得写入源码或日志
     timeout-ms: 3000                            # 单次调用超时，超时后归为 failed，不影响聊天
     low-confidence-threshold: 0.5               # 低置信度阈值，仅用于评估，未经大规模评测
     history-turns: 2                            # 影子分类时携带的最近对话轮数（成对）
     history-snippet-chars: 200                  # 单条历史消息截断长度，避免完整聊天内容外发
     question-snippet-chars: 500                 # 当前问题截断长度
     async-pool-size: 2                          # 异步线程池大小，守护线程 + 有界队列 + 拒绝丢弃
+
+    # ---- 正式路由（三路分流）----
+    # routing-enabled=true 且 enabled=true 时，/chat 与 /chat_stream 会按分类结果分流：
+    #   DOC_QA  -> RagService（向量+关键词混合检索问答）
+    #   LIVE_QA -> 现有 ReAct 链路
+    #   DIAG_TASK -> 计划驱动告警诊断（AiOpsService.executeDiagnosisTask）
+    #   CLARIFY -> 固定澄清话术
+    # /ai_ops 一键入口不受影响，始终走「分析全部当前告警」。
+    routing-enabled: true                       # 正式路由开关；E2E 三路（DOC_QA→RAG、LIVE_QA→ReAct、DIAG_TASK→诊断）+ false 回归均已验证通过，正式开启
+    routing-timeout-ms: 4000                    # 路由分类硬超时，超时后按 fallback-intent 降级
+    fallback-intent: LIVE_QA                    # Jev 失败/超时/UNKNOWN/低置信度时的降级链路
+    fallback-on-low-confidence: true            # 低置信度是否也降级（阈值未经评测，默认降级更安全）
+    clarify-direct-reply: true                  # CLARIFY 是否直接返回固定话术（不调用 LLM）
+    clarify-message: |                          # CLARIFY 直接回复的固定话术
+      我需要更多信息才能准确处理。请补充：
+      1）您想查询的是运维文档知识、当前实时状态，还是要执行一次完整告警排查？
+      2）如果是针对具体服务，请明确服务名（如 payment-service）。
+
+    # ---- DIAG_TASK 诊断链路：心跳与总时限（作用不同，缺一不可）----
+    # 心跳解决长时间静默（维持 SSE 连接、及早发现断连）；总时限解决任务悬挂（超时即中止报错）。
+    # 注意：若部署环境存在网关/反向代理，还需核对其空闲超时与响应缓冲设置，避免其早于本服务切断长连接。
+    diag-heartbeat-seconds: 15              # 诊断长静默期每 N 秒发一次 SSE 心跳（携带已执行秒数）
+    diag-timeout-seconds: 180               # 诊断总时限；提速后下调以便更快兜底，超过则中止并如实报错
+    diag-max-replan-rounds: 1               # 允许的 Replan（再规划）轮次；超过即由 ReplanGuardHook 短路收敛，配合请求级缓存与墙钟兜底

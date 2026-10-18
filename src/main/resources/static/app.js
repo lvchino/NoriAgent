@@ -2,7 +2,7 @@
 class SuperBizAgentApp {
     constructor() {
         this.apiBaseUrl = 'http://localhost:9900/api';
-        this.currentMode = 'quick'; // 'quick' 或 'stream'
+        this.currentMode = 'stream'; // 'quick' 或 'stream'，默认流式
         this.sessionId = this.generateSessionId();
         this.isStreaming = false;
         this.currentChatHistory = []; // 当前对话的消息历史
@@ -11,6 +11,7 @@ class SuperBizAgentApp {
         
         this.initializeElements();
         this.bindEvents();
+        this.restoreSidebarState();
         this.updateUI();
         this.initMarkdown();
         this.checkAndSetCentered();
@@ -96,8 +97,10 @@ class SuperBizAgentApp {
     initializeElements() {
         // 侧边栏元素
         this.sidebar = document.querySelector('.sidebar');
+        this.appLayout = document.querySelector('.app-layout');
+        this.sidebarCollapseBtn = document.getElementById('sidebarCollapseBtn');
+        this.sidebarExpandBtn = document.getElementById('sidebarExpandBtn');
         this.newChatBtn = document.getElementById('newChatBtn');
-        this.aiOpsSidebarBtn = document.getElementById('aiOpsSidebarBtn');
         
         // 输入区域元素
         this.messageInput = document.getElementById('messageInput');
@@ -128,9 +131,12 @@ class SuperBizAgentApp {
             this.newChatBtn.addEventListener('click', () => this.newChat());
         }
         
-        // AI Ops按钮
-        if (this.aiOpsSidebarBtn) {
-            this.aiOpsSidebarBtn.addEventListener('click', () => this.triggerAIOps());
+        // 侧边栏折叠/展开
+        if (this.sidebarCollapseBtn) {
+            this.sidebarCollapseBtn.addEventListener('click', () => this.setSidebarCollapsed(true));
+        }
+        if (this.sidebarExpandBtn) {
+            this.sidebarExpandBtn.addEventListener('click', () => this.setSidebarCollapsed(false));
         }
         
         // 模式选择下拉菜单
@@ -172,6 +178,16 @@ class SuperBizAgentApp {
                 }
             });
         }
+
+        // 首页示例只填入输入框，交由用户确认后再发送
+        document.querySelectorAll('.example-prompt').forEach((button) => {
+            button.addEventListener('click', () => {
+                if (!this.messageInput || this.isStreaming) return;
+                this.messageInput.value = button.dataset.prompt || '';
+                this.messageInput.focus();
+                this.messageInput.setSelectionRange(this.messageInput.value.length, this.messageInput.value.length);
+            });
+        });
         
         // 工具按钮和菜单
         if (this.toolsBtn) {
@@ -225,6 +241,28 @@ class SuperBizAgentApp {
         }
     }
 
+    // 设置侧边栏折叠状态并持久化
+    setSidebarCollapsed(collapsed) {
+        if (!this.appLayout) return;
+        this.appLayout.classList.toggle('sidebar-collapsed', collapsed);
+        try {
+            localStorage.setItem('noriagent.sidebar.collapsed', collapsed ? '1' : '0');
+        } catch (e) {
+            // 忽略隐私模式等场景下的存储异常
+        }
+    }
+
+    // 恢复侧边栏折叠状态
+    restoreSidebarState() {
+        let collapsed = false;
+        try {
+            collapsed = localStorage.getItem('noriagent.sidebar.collapsed') === '1';
+        } catch (e) {
+            collapsed = false;
+        }
+        this.setSidebarCollapsed(collapsed);
+    }
+
     // 新建对话
     newChat() {
         if (this.isStreaming) {
@@ -266,8 +304,8 @@ class SuperBizAgentApp {
         // 生成新的会话ID
         this.sessionId = this.generateSessionId();
         
-        // 重置模式为快速
-        this.currentMode = 'quick';
+        // 重置模式为默认的流式
+        this.currentMode = 'stream';
         this.updateUI();
         
         // 重新设置居中样式（确保对话框居中显示）
@@ -540,7 +578,7 @@ class SuperBizAgentApp {
         // 更新输入框状态
         if (this.messageInput) {
             this.messageInput.disabled = this.isStreaming;
-            this.messageInput.placeholder = '问问智能OnCall助手';
+            this.messageInput.placeholder = '问问 NoriAgent';
         }
     }
 
@@ -685,14 +723,20 @@ class SuperBizAgentApp {
             const decoder = new TextDecoder();
             let buffer = '';
             let currentEvent = '';
+            // 只有收到业务层的 done 才算真正完成；连接提前关闭时不能当成完整报告
+            let receivedDone = false;
 
             try {
                 while (true) {
                     const { done, value } = await reader.read();
                     
                     if (done) {
-                        // 流结束，使用统一的处理方法
-                        this.handleStreamComplete(assistantMessageElement, fullResponse);
+                        // reader 流结束：区分「正常完成」与「连接提前中断」
+                        if (receivedDone) {
+                            this.handleStreamComplete(assistantMessageElement, fullResponse);
+                        } else {
+                            this.handleStreamInterrupted(assistantMessageElement, fullResponse);
+                        }
                         break;
                     }
 
@@ -740,8 +784,13 @@ class SuperBizAgentApp {
                                 if (sseMessage && typeof sseMessage.type === 'string') {
                                     if (sseMessage.type === 'content') {
                                         const content = sseMessage.data || '';
+                                        const isFirstContent = fullResponse.length === 0;
                                         fullResponse += content;
                                         console.log('[SSE调试] 添加内容:', content);
+                                        // 首个正文块到达时把诊断时间线折叠为摘要条，不遮挡报告正文
+                                        if (isFirstContent) {
+                                            this.collapseTimelineToSummary(assistantMessageElement);
+                                        }
                                         
                                         // 实时渲染 Markdown
                                         if (assistantMessageElement) {
@@ -753,10 +802,29 @@ class SuperBizAgentApp {
                                         }
                                     } else if (sseMessage.type === 'done') {
                                         console.log('[SSE调试] 收到done标记，流结束');
+                                        receivedDone = true;
                                         this.handleStreamComplete(assistantMessageElement, fullResponse);
                                         return;
+                                    } else if (sseMessage.type === 'progress') {
+                                        // 阶段进度：可能是结构化事件 JSON，也可能是纯文本；单独展示，不计入回答正文
+                                        this.handleProgressMessage(assistantMessageElement, sseMessage.data || '');
+                                    } else if (sseMessage.type === 'heartbeat') {
+                                        // 心跳：携带已执行秒数，更新进度区计时器（既保活又消除「卡死感」）
+                                        this.renderHeartbeat(assistantMessageElement, sseMessage.data);
+                                        continue;
+                                    } else if (sseMessage.type === 'experience') {
+                                        // 经验草稿：诊断完成后弹出可编辑卡片，由用户确认是否沉淀
+                                        try {
+                                            const drafts = JSON.parse(sseMessage.data || '[]');
+                                            if (Array.isArray(drafts) && drafts.length > 0) {
+                                                this.renderExperienceCards(drafts, assistantMessageElement);
+                                            }
+                                        } catch (expErr) {
+                                            console.warn('[SSE调试] 经验草稿解析失败:', expErr.message);
+                                        }
                                     } else if (sseMessage.type === 'error') {
                                         console.error('[SSE调试] 收到错误:', sseMessage.data);
+                                        this.clearProgressStatus(assistantMessageElement);
                                         if (assistantMessageElement) {
                                             const messageContent = assistantMessageElement.querySelector('.message-content');
                                             messageContent.innerHTML = this.renderMarkdown('错误: ' + (sseMessage.data || '未知错误'));
@@ -944,6 +1012,7 @@ class SuperBizAgentApp {
 
     // 处理流式传输完成
     handleStreamComplete(assistantMessageElement, fullResponse) {
+        this.collapseTimelineToSummary(assistantMessageElement);
         if (assistantMessageElement) {
             assistantMessageElement.classList.remove('streaming');
             const messageContent = assistantMessageElement.querySelector('.message-content');
@@ -965,6 +1034,582 @@ class SuperBizAgentApp {
                 this.updateCurrentChatHistory();
                 this.renderChatHistory();
             }
+        }
+    }
+
+    // ==================== 诊断执行时间线（Timeline） ====================
+
+    // 确保时间线容器存在并返回其内部引用（阶段文案 / 计时器 / 步骤列表）
+    ensureTimeline(assistantMessageElement) {
+        if (!assistantMessageElement) return null;
+        const existing = assistantMessageElement.__diagTimeline;
+        if (existing && existing.timeline && existing.timeline.isConnected) {
+            return existing;
+        }
+        const wrapper = assistantMessageElement.querySelector('.message-content-wrapper') || assistantMessageElement;
+        const timeline = document.createElement('div');
+        timeline.className = 'diag-timeline';
+
+        const header = document.createElement('div');
+        header.className = 'diag-timeline-header';
+        const phase = document.createElement('span');
+        phase.className = 'diag-phase';
+        phase.textContent = '\u8bca\u65ad\u8fdb\u884c\u4e2d\u2026';
+        const timer = document.createElement('span');
+        timer.className = 'diag-timer';
+        header.appendChild(phase);
+        header.appendChild(timer);
+
+        const steps = document.createElement('div');
+        steps.className = 'diag-steps';
+
+        timeline.appendChild(header);
+        timeline.appendChild(steps);
+        wrapper.appendChild(timeline);
+
+        const ref = { timeline, header, phase, timer, steps };
+        assistantMessageElement.__diagTimeline = ref;
+        assistantMessageElement.__diagStats = { steps: 0, cached: 0, round: 0 };
+        return ref;
+    }
+
+    // 更新时间线顶部「当前阶段」文案（STAGE 事件，不进 step 列表）
+    renderTimelineHeader(assistantMessageElement, text) {
+        const ref = this.ensureTimeline(assistantMessageElement);
+        if (!ref) return;
+        if (text) ref.phase.textContent = text;
+        this.scrollToBottom();
+    }
+
+    // 追加一个工具调用步骤到时间线（含轮次分组、耗时、缓存命中徽章）
+    appendTimelineStep(assistantMessageElement, evt) {
+        const ref = this.ensureTimeline(assistantMessageElement);
+        if (!ref) return;
+        const stats = assistantMessageElement.__diagStats
+            || (assistantMessageElement.__diagStats = { steps: 0, cached: 0, round: 0 });
+
+        const round = Number(evt.round) || 0;
+        if (round > 0 && round !== stats.round) {
+            stats.round = round;
+            const label = document.createElement('div');
+            label.className = 'diag-round-label';
+            label.textContent = round === 1
+                ? '\u7b2c 1 \u8f6e\u89c4\u5212'
+                : ('\u7b2c ' + round + ' \u8f6e \u00b7 Replan');
+            ref.steps.appendChild(label);
+        }
+
+        const step = document.createElement('div');
+        step.className = 'diag-step';
+
+        const dot = document.createElement('span');
+        dot.className = 'diag-step-dot';
+        step.appendChild(dot);
+
+        const body = document.createElement('span');
+        body.className = 'diag-step-body';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'diag-step-name';
+        nameEl.textContent = this.progressToolLabel(evt.tool) || evt.text || '\u8bca\u65ad\u6b65\u9aa4';
+        body.appendChild(nameEl);
+
+        if (evt.target) {
+            const targetEl = document.createElement('span');
+            targetEl.className = 'diag-step-target';
+            targetEl.textContent = evt.target;
+            body.appendChild(targetEl);
+        }
+        if (evt.detail) {
+            const detailEl = document.createElement('span');
+            detailEl.className = 'diag-step-detail';
+            detailEl.textContent = evt.detail;
+            body.appendChild(detailEl);
+        }
+
+        const ms = Number(evt.elapsedMs);
+        if (ms > 0) {
+            const timeEl = document.createElement('span');
+            timeEl.className = 'diag-step-time';
+            timeEl.textContent = (ms / 1000).toFixed(1) + 's';
+            body.appendChild(timeEl);
+            assistantMessageElement.__diagElapsedSec = Math.round(ms / 1000);
+            ref.timer.textContent = '\u5df2\u6267\u884c ' + assistantMessageElement.__diagElapsedSec + 's';
+        }
+
+        if (evt.cached === true) {
+            const badge = document.createElement('span');
+            badge.className = 'diag-badge-cached';
+            badge.textContent = '\u7f13\u5b58\u547d\u4e2d';
+            body.appendChild(badge);
+            stats.cached++;
+        }
+
+        step.appendChild(body);
+        ref.steps.appendChild(step);
+        stats.steps++;
+        this.scrollToBottom();
+    }
+
+    // 心跳：解析已执行秒数并刷新时间线顶部计时器
+    renderHeartbeat(assistantMessageElement, data) {
+        if (!assistantMessageElement) return;
+        const sec = parseInt(data, 10);
+        if (isNaN(sec)) return;
+        assistantMessageElement.__diagElapsedSec = sec;
+        const ref = assistantMessageElement.__diagTimeline;
+        if (ref && ref.timer) {
+            ref.timer.textContent = '\u5df2\u6267\u884c ' + sec + 's';
+        }
+    }
+
+    // 处理 progress 消息：结构化事件走时间线（STAGE→阶段文案，工具→步骤），纯文本回退为一个步骤
+    handleProgressMessage(assistantMessageElement, data) {
+        const text = String(data == null ? '' : data);
+        const trimmed = text.trim();
+        let evt = null;
+        if (trimmed.startsWith('{')) {
+            try {
+                evt = JSON.parse(trimmed);
+            } catch (e) {
+                evt = null;
+            }
+        }
+        if (evt && typeof evt === 'object') {
+            if (!evt.tool) {
+                this.renderTimelineHeader(assistantMessageElement, evt.text || this.formatProgressEvent(evt));
+            } else {
+                this.appendTimelineStep(assistantMessageElement, evt);
+            }
+            return;
+        }
+        // 纯文本回退（向后兼容）：作为一个步骤追加
+        if (trimmed) {
+            this.appendTimelineStep(assistantMessageElement, { text: trimmed });
+        }
+    }
+
+    // 把结构化事件格式化为「工具/目标/说明」的可读文本（供 STAGE 文案回退复用）
+    formatProgressEvent(evt) {
+        let base = evt.text || this.progressToolLabel(evt.tool) || '\u8bca\u65ad\u8fdb\u884c\u4e2d\u2026';
+        if (evt.target && base.indexOf(evt.target) === -1) {
+            base += '\uff08' + evt.target + '\uff09';
+        }
+        if (evt.detail && base.indexOf(evt.detail) === -1) {
+            base += ' \u00b7 ' + evt.detail;
+        }
+        return base;
+    }
+
+    // 工具名 → 中文动作标签
+    progressToolLabel(tool) {
+        if (!tool) return '';
+        const map = {
+            'queryPrometheusAlerts': '\u67e5\u8be2\u6d3b\u52a8\u544a\u8b66',
+            'queryLogs': '\u67e5\u8be2\u65e5\u5fd7',
+            'getAvailableLogTopics': '\u83b7\u53d6\u65e5\u5fd7\u4e3b\u9898',
+            'queryInternalDocs': '\u68c0\u7d22\u5185\u90e8\u6587\u6863',
+            'queryOpsExperience': '\u68c0\u7d22\u5386\u53f2\u7ecf\u9a8c'
+        };
+        return map[tool] || tool;
+    }
+
+    // 报告正文到达或诊断结束时，把时间线折叠为紧凑摘要条（默认折叠，可点击展开回看）
+    collapseTimelineToSummary(assistantMessageElement) {
+        if (!assistantMessageElement) return;
+        const ref = assistantMessageElement.__diagTimeline;
+        if (!ref || !ref.timeline || !ref.timeline.isConnected) {
+            // 没有时间线（例如纯问答），退回旧的状态行清除逻辑
+            this.clearProgressStatus(assistantMessageElement);
+            return;
+        }
+        if (ref.timeline.classList.contains('collapsed')) {
+            return;
+        }
+        const stats = assistantMessageElement.__diagStats || { steps: 0, cached: 0, round: 0 };
+        const sec = assistantMessageElement.__diagElapsedSec || 0;
+
+        const summary = document.createElement('div');
+        summary.className = 'diag-timeline-summary';
+        let summaryText = '\u8bca\u65ad\u5b8c\u6210 \u00b7 ' + stats.steps + ' \u6b65';
+        if (stats.cached > 0) {
+            summaryText += ' \u00b7 ' + stats.cached + ' \u6b21\u7f13\u5b58\u547d\u4e2d';
+        }
+        if (sec > 0) {
+            summaryText += ' \u00b7 \u7528\u65f6 ' + sec + 's';
+        }
+        const textSpan = document.createElement('span');
+        textSpan.className = 'diag-timeline-summary-text';
+        textSpan.textContent = summaryText;
+
+        const toggle = document.createElement('span');
+        toggle.className = 'diag-timeline-toggle';
+        toggle.textContent = '\u5c55\u5f00';
+        toggle.addEventListener('click', () => {
+            const collapsed = ref.timeline.classList.toggle('collapsed');
+            toggle.textContent = collapsed ? '\u5c55\u5f00' : '\u6536\u8d77';
+        });
+
+        summary.appendChild(textSpan);
+        summary.appendChild(toggle);
+
+        ref.header.style.display = 'none';
+        ref.timeline.insertBefore(summary, ref.timeline.firstChild);
+        ref.timeline.classList.add('collapsed');
+    }
+
+    // 隐藏阶段进度提示（错误分支使用）：优先隐藏时间线，兼容旧状态行
+    clearProgressStatus(assistantMessageElement) {
+        if (!assistantMessageElement) return;
+        const status = assistantMessageElement.querySelector('.message-status');
+        if (status && status.parentNode) {
+            status.parentNode.removeChild(status);
+        }
+        const ref = assistantMessageElement.__diagTimeline;
+        if (ref && ref.timeline && ref.timeline.isConnected) {
+            ref.timeline.style.display = 'none';
+        }
+    }
+
+    // 连接提前中断（未收到业务 done）：保留已收到内容，明确标注未完成，不当成完整报告
+    handleStreamInterrupted(assistantMessageElement, fullResponse) {
+        this.clearProgressStatus(assistantMessageElement);
+        if (assistantMessageElement) {
+            assistantMessageElement.classList.remove('streaming');
+            const messageContent = assistantMessageElement.querySelector('.message-content');
+            if (messageContent) {
+                const body = fullResponse ? this.renderMarkdown(fullResponse) : '';
+                const notice = '<div class="stream-interrupted" style="margin-top:8px;padding:8px 12px;border-left:3px solid #fbbc04;background:#fef7e0;color:#5f6368;font-size:13px;border-radius:4px;">'
+                    + '\u26a0\ufe0f \u8fde\u63a5\u5df2\u4e2d\u65ad\uff0c\u8bca\u65ad\u53ef\u80fd\u4ecd\u5728\u540e\u53f0\u6267\u884c\u3002'
+                    + (fullResponse ? '\u4ee5\u4e0a\u4e3a\u5df2\u6536\u5230\u7684\u90e8\u5206\u5185\u5bb9\uff0c\u5e76\u975e\u5b8c\u6574\u62a5\u544a\u3002' : '\u672c\u6b21\u672a\u6536\u5230\u4efb\u4f55\u62a5\u544a\u5185\u5bb9\u3002')
+                    + '</div>';
+                messageContent.innerHTML = body + notice;
+                this.highlightCodeBlocks(messageContent);
+            }
+        }
+        // 保留已收到的部分内容到历史（有价值），但标注为中断
+        if (fullResponse) {
+            this.currentChatHistory.push({
+                type: 'assistant',
+                content: fullResponse,
+                timestamp: new Date().toISOString(),
+                interrupted: true
+            });
+            if (this.isCurrentChatFromHistory) {
+                this.updateCurrentChatHistory();
+                this.renderChatHistory();
+            }
+        }
+        this.showNotification('\u8fde\u63a5\u5df2\u4e2d\u65ad\uff0c\u8bca\u65ad\u53ef\u80fd\u4ecd\u5728\u540e\u53f0\u6267\u884c', 'warning');
+    }
+
+    // ==================== 诊断经验沉淀（前端确认） ====================
+
+    // 经验卡片字段定义：key 对应 OpsExperience 字段，type 决定输入控件
+    experienceFields() {
+        return [
+            { key: 'alertType', label: '\u544a\u8b66\u7c7b\u578b', type: 'input' },
+            { key: 'service', label: '\u670d\u52a1', type: 'input' },
+            { key: 'symptom', label: '\u75c7\u72b6', type: 'textarea' },
+            { key: 'metricsEvidence', label: '\u6307\u6807\u8bc1\u636e', type: 'textarea' },
+            { key: 'logEvidence', label: '\u65e5\u5fd7\u8bc1\u636e', type: 'textarea' },
+            { key: 'rootCause', label: '\u6839\u56e0', type: 'textarea' },
+            { key: 'action', label: '\u5904\u7f6e\u52a8\u4f5c', type: 'textarea' },
+            { key: 'outcome', label: '\u5904\u7406\u7ed3\u679c', type: 'textarea' },
+            { key: 'applicableCondition', label: '\u9002\u7528\u6761\u4ef6', type: 'textarea' }
+        ];
+    }
+
+    // 渲染经验沉淀面板：默认折叠为摘要条，展开后逐条手风琴编辑 + 批量沉淀
+    renderExperienceCards(drafts, assistantMessageElement) {
+        if (!this.chatMessages) return;
+        const list = (drafts || []).filter((d) => d && typeof d === 'object');
+        if (list.length === 0) return;
+
+        const container = document.createElement('div');
+        container.className = 'experience-cards';
+        container.appendChild(this.buildExperiencePanel(list));
+
+        if (assistantMessageElement && assistantMessageElement.parentNode) {
+            assistantMessageElement.insertAdjacentElement('afterend', container);
+        } else {
+            this.chatMessages.appendChild(container);
+        }
+        this.scrollToBottom();
+    }
+
+    // 构建统一沉淀面板：折叠头（计数 + 展开/收起） + 逐条候选 + 批量操作
+    buildExperiencePanel(drafts) {
+        const panel = document.createElement('div');
+        panel.className = 'experience-panel collapsed';
+
+        const header = document.createElement('div');
+        header.className = 'experience-panel-header';
+        const title = document.createElement('span');
+        title.className = 'experience-panel-title';
+        title.textContent = '💾 沉淀为可复用经验';
+        const count = document.createElement('span');
+        count.className = 'experience-panel-count';
+        count.textContent = drafts.length + ' 条候选';
+        const toggle = document.createElement('span');
+        toggle.className = 'experience-panel-toggle';
+        toggle.textContent = '展开';
+        header.appendChild(title);
+        header.appendChild(count);
+        header.appendChild(toggle);
+        header.addEventListener('click', () => {
+            const collapsed = panel.classList.toggle('collapsed');
+            toggle.textContent = collapsed ? '展开' : '收起';
+        });
+        panel.appendChild(header);
+
+        const body = document.createElement('div');
+        body.className = 'experience-panel-body';
+        drafts.forEach((draft, idx) => body.appendChild(this.buildExperienceItem(draft, idx)));
+
+        const panelActions = document.createElement('div');
+        panelActions.className = 'experience-panel-actions';
+        const saveAllBtn = document.createElement('button');
+        saveAllBtn.className = 'experience-btn primary';
+        saveAllBtn.textContent = '全部沉淀';
+        const discardAllBtn = document.createElement('button');
+        discardAllBtn.className = 'experience-btn';
+        discardAllBtn.textContent = '全部放弃';
+        panelActions.appendChild(saveAllBtn);
+        panelActions.appendChild(discardAllBtn);
+        body.appendChild(panelActions);
+        panel.appendChild(body);
+
+        saveAllBtn.addEventListener('click', () => this.submitAllExperiences(panel));
+        discardAllBtn.addEventListener('click', () => this.dismissAllExperiences(panel));
+
+        panel.__expSaveAllBtn = saveAllBtn;
+        panel.__expDiscardAllBtn = discardAllBtn;
+        return panel;
+    }
+
+    // 构建单条候选（手风琴）：摘要行 + 可编辑表单（核心字段 + 更多字段二级折叠）
+    buildExperienceItem(draft, index) {
+        const CORE_KEYS = ['alertType', 'service', 'symptom', 'rootCause', 'action'];
+        const item = document.createElement('div');
+        item.className = 'experience-item';
+
+        const summary = document.createElement('div');
+        summary.className = 'experience-item-summary';
+        const idx = document.createElement('span');
+        idx.className = 'experience-item-index';
+        idx.textContent = this.circledNumber(index + 1);
+        const key = document.createElement('span');
+        key.className = 'experience-item-key';
+        const alertType = String(draft.alertType || '').trim();
+        const service = String(draft.service || '').trim();
+        key.textContent = [alertType, service].filter(Boolean).join(' @ ') || '未命名经验';
+        const snippet = document.createElement('span');
+        snippet.className = 'experience-item-snippet';
+        snippet.textContent = this.experienceSnippet(draft);
+        const status = document.createElement('span');
+        status.className = 'experience-item-status';
+        summary.appendChild(idx);
+        summary.appendChild(key);
+        summary.appendChild(snippet);
+        summary.appendChild(status);
+
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'experience-item-body';
+
+        const fields = this.experienceFields();
+        fields.filter((f) => CORE_KEYS.indexOf(f.key) !== -1)
+            .forEach((f) => bodyEl.appendChild(this.buildExperienceField(f, draft)));
+
+        const moreFields = fields.filter((f) => CORE_KEYS.indexOf(f.key) === -1);
+        if (moreFields.length > 0) {
+            const moreWrap = document.createElement('div');
+            moreWrap.className = 'experience-more collapsed';
+            const moreToggle = document.createElement('div');
+            moreToggle.className = 'experience-more-toggle';
+            moreToggle.textContent = '更多字段（指标/日志/结果/适用条件）';
+            const moreBody = document.createElement('div');
+            moreBody.className = 'experience-more-body';
+            moreFields.forEach((f) => moreBody.appendChild(this.buildExperienceField(f, draft)));
+            moreToggle.addEventListener('click', (e) => {
+                e.stopPropagation();
+                moreWrap.classList.toggle('collapsed');
+            });
+            moreWrap.appendChild(moreToggle);
+            moreWrap.appendChild(moreBody);
+            bodyEl.appendChild(moreWrap);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'experience-actions';
+        const saveBtn = document.createElement('button');
+        saveBtn.className = 'experience-btn primary';
+        saveBtn.textContent = '沉淀此条';
+        const discardBtn = document.createElement('button');
+        discardBtn.className = 'experience-btn';
+        discardBtn.textContent = '放弃此条';
+        actions.appendChild(saveBtn);
+        actions.appendChild(discardBtn);
+        bodyEl.appendChild(actions);
+
+        summary.addEventListener('click', () => item.classList.toggle('open'));
+        saveBtn.addEventListener('click', (e) => { e.stopPropagation(); this.submitExperienceItem(item); });
+        discardBtn.addEventListener('click', (e) => { e.stopPropagation(); this.dismissExperienceItem(item); });
+
+        item.appendChild(summary);
+        item.appendChild(bodyEl);
+        item.__expSaveBtn = saveBtn;
+        item.__expDiscardBtn = discardBtn;
+        return item;
+    }
+
+    // 构建单个可编辑字段行
+    buildExperienceField(f, draft) {
+        const row = document.createElement('div');
+        row.className = 'experience-field';
+        const label = document.createElement('label');
+        label.textContent = f.label;
+        row.appendChild(label);
+        let control;
+        if (f.type === 'textarea') {
+            control = document.createElement('textarea');
+            control.rows = 2;
+        } else {
+            control = document.createElement('input');
+            control.type = 'text';
+        }
+        control.className = 'experience-input';
+        control.setAttribute('data-field', f.key);
+        control.value = draft[f.key] == null ? '' : String(draft[f.key]);
+        row.appendChild(control);
+        return row;
+    }
+
+    // 摘要片段：优先症状，其次根因/处置，单行截断
+    experienceSnippet(draft) {
+        const raw = String(draft.symptom || draft.rootCause || draft.action || '').trim().replace(/\s+/g, ' ');
+        if (!raw) return '';
+        return raw.length > 40 ? raw.slice(0, 40) + '…' : raw;
+    }
+
+    // ①②③… 序号
+    circledNumber(n) {
+        const chars = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
+        return (n >= 1 && n <= chars.length) ? chars[n - 1] : (n + '.');
+    }
+
+    // 提交单条：收集字段 → 校验 → confirm-save → 标记状态；返回是否成功
+    async submitExperienceItem(item) {
+        if (item.classList.contains('saved')) return true;
+        const saveBtn = item.__expSaveBtn;
+        const discardBtn = item.__expDiscardBtn;
+
+        const payload = {};
+        item.querySelectorAll('[data-field]').forEach((el) => {
+            const v = (el.value || '').trim();
+            if (v) payload[el.getAttribute('data-field')] = v;
+        });
+
+        item.querySelectorAll('.experience-field.invalid').forEach((f) => f.classList.remove('invalid'));
+
+        if (!payload.alertType && !payload.symptom) {
+            ['alertType', 'symptom'].forEach((k) => {
+                const input = item.querySelector('[data-field="' + k + '"]');
+                const field = input && input.closest ? input.closest('.experience-field') : null;
+                if (field) field.classList.add('invalid');
+            });
+            item.classList.add('open');
+            const firstInvalid = item.querySelector('.experience-field.invalid .experience-input');
+            if (firstInvalid) firstInvalid.focus();
+            this.showNotification('至少填写「告警类型」或「症状」后再沉淀', 'warning');
+            return false;
+        }
+
+        if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '沉淀中…'; }
+        if (discardBtn) discardBtn.disabled = true;
+        try {
+            const response = await fetch(`${this.apiBaseUrl}/experience/confirm-save`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const resp = await response.json();
+            if (resp && resp.code === 200) {
+                this.markItemSaved(item, !!(resp.data && resp.data.merged));
+                return true;
+            }
+            throw new Error((resp && resp.message) || '未知错误');
+        } catch (e) {
+            console.error('经验沉淀失败:', e);
+            this.showNotification('沉淀失败: ' + (e.message || e), 'error');
+            if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '沉淀此条'; }
+            if (discardBtn) discardBtn.disabled = false;
+            return false;
+        }
+    }
+
+    // 批量沉淀：顺序提交所有未处理候选，逐条回显状态
+    async submitAllExperiences(panel) {
+        const items = Array.prototype.slice.call(panel.querySelectorAll('.experience-item'))
+            .filter((it) => !it.classList.contains('saved'));
+        if (items.length === 0) {
+            this.showNotification('没有待沉淀的候选经验', 'info');
+            return;
+        }
+        const saveAllBtn = panel.__expSaveAllBtn;
+        const discardAllBtn = panel.__expDiscardAllBtn;
+        if (saveAllBtn) { saveAllBtn.disabled = true; saveAllBtn.textContent = '沉淀中…'; }
+        if (discardAllBtn) discardAllBtn.disabled = true;
+        let ok = 0;
+        for (const it of items) {
+            const done = await this.submitExperienceItem(it);
+            if (done) ok++;
+        }
+        this.refreshPanelState(panel);
+        this.showNotification('已沉淀 ' + ok + '/' + items.length + ' 条经验', ok === items.length ? 'success' : 'warning');
+    }
+
+    // 标记单条已沉淀：状态徽章 + 禁用编辑 + 折叠
+    markItemSaved(item, merged) {
+        item.classList.add('saved');
+        item.classList.remove('open');
+        const status = item.querySelector('.experience-item-status');
+        if (status) {
+            status.textContent = merged ? '🔀 已合并' : '✅ 已沉淀';
+            status.classList.add(merged ? 'merged' : 'added');
+        }
+        item.querySelectorAll('.experience-input').forEach((el) => { el.disabled = true; });
+        if (item.__expSaveBtn) { item.__expSaveBtn.disabled = true; item.__expSaveBtn.textContent = merged ? '已合并' : '已沉淀'; }
+        if (item.__expDiscardBtn) item.__expDiscardBtn.disabled = true;
+    }
+
+    // 放弃单条：移除并刷新面板
+    dismissExperienceItem(item) {
+        const panel = item.closest ? item.closest('.experience-panel') : null;
+        if (item.parentNode) item.parentNode.removeChild(item);
+        if (panel) this.refreshPanelState(panel);
+    }
+
+    // 全部放弃：移除整个面板
+    dismissAllExperiences(panel) {
+        if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
+    }
+
+    // 刷新面板计数与收尾状态
+    refreshPanelState(panel) {
+        const all = Array.prototype.slice.call(panel.querySelectorAll('.experience-item'));
+        const remaining = all.filter((it) => !it.classList.contains('saved'));
+        const savedCount = all.length - remaining.length;
+        const count = panel.querySelector('.experience-panel-count');
+        const toggle = panel.querySelector('.experience-panel-toggle');
+        if (remaining.length === 0) {
+            if (count) count.textContent = '已沉淀 ' + savedCount + ' 条';
+            if (panel.__expSaveAllBtn) panel.__expSaveAllBtn.disabled = true;
+            if (panel.__expDiscardAllBtn) panel.__expDiscardAllBtn.disabled = true;
+            panel.classList.add('collapsed');
+            if (toggle) toggle.textContent = '展开';
+        } else if (count) {
+            count.textContent = remaining.length + ' 条待处理';
         }
     }
 
@@ -1069,9 +1714,9 @@ class SuperBizAgentApp {
             const data = await response.json();
 
             if ((data.code === 200 || data.message === 'success') && data.data) {
-                // 在聊天界面显示上传成功消息
-                const successMessage = `${file.name} 上传到知识库成功`;
-                this.addMessage('assistant', successMessage, false, true);
+                // 上传属于知识库操作而非对话，用右上角轻提示反馈即可，
+                // 不写入聊天消息，避免移除 centered 导致欢迎页被切换到对话视图（看起来像跳页）
+                this.showNotification(`${file.name} 已成功上传到知识库`, 'success');
             } else {
                 throw new Error(data.message || '上传失败');
             }
