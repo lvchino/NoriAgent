@@ -39,8 +39,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class IntentClassificationEvalTest {
 
-    /** 与 application.yml intent.classifier 生产配置保持一致 */
-    private static final String BASE_URL = "https://ws-g694ezu2316i980w.cn-beijing.maas.aliyuncs.com";
+    /** 与 application.yml intent.classifier 生产配置保持一致（从环境变量读取业务空间地址） */
+    private static final String BASE_URL = System.getenv().getOrDefault(
+            "INTENT_CLASSIFIER_BASE_URL", "https://ws-your-workspace.cn-beijing.maas.aliyuncs.com");
     private static final String ENDPOINT = "/compatible-mode/v1/systemone";
     private static final String MODEL = "decision-model-preview";
 
@@ -53,6 +54,7 @@ class IntentClassificationEvalTest {
                 "跳过：真实评测需显式开启，运行 mvn test -Dtest=IntentClassificationEvalTest -Deval.intent=true");
         String apiKey = System.getenv("DASHSCOPE_API_KEY");
         Assumptions.assumeTrue(apiKey != null && !apiKey.isBlank(), "跳过：DASHSCOPE_API_KEY 未设置");
+        Assumptions.assumeTrue(!BASE_URL.contains("ws-your-workspace"), "跳过：INTENT_CLASSIFIER_BASE_URL 未设置");
 
         IntentProperties props = new IntentProperties();
         props.setEnabled(true);

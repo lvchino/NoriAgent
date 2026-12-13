@@ -31,7 +31,8 @@ import java.util.List;
 @Disabled("手动诊断测试：会真实调用百炼决策模型（消耗额度）。已验证中文三路意图分类正常（200，非 451），需复测时手动启用。")
 class BailianSystemOneProbeTest {
 
-    private static final String BASE_URL = "https://ws-g694ezu2316i980w.cn-beijing.maas.aliyuncs.com";
+    private static final String BASE_URL = System.getenv().getOrDefault(
+            "INTENT_CLASSIFIER_BASE_URL", "https://ws-your-workspace.cn-beijing.maas.aliyuncs.com");
     private static final String ENDPOINT = "/compatible-mode/v1/systemone";
     private static final String MODEL = "decision-model-preview";
 
@@ -54,6 +55,7 @@ class BailianSystemOneProbeTest {
     void probeBailianWithChineseQuestions() throws Exception {
         String apiKey = System.getenv("DASHSCOPE_API_KEY");
         Assumptions.assumeTrue(apiKey != null && !apiKey.isBlank(), "跳过：DASHSCOPE_API_KEY 未设置");
+        Assumptions.assumeTrue(!BASE_URL.contains("ws-your-workspace"), "跳过：INTENT_CLASSIFIER_BASE_URL 未设置");
 
         IntentProperties props = buildProps(apiKey);
         ObjectMapper om = new ObjectMapper();

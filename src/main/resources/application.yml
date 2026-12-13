@@ -104,7 +104,7 @@ intent:
     shadow-mode: true                           # 影子模式，仅记录不路由；当前实现只支持 true
     # 改用阿里云百炼「决策模型」（TypeSafe System One 兼容协议，北京节点）：
     # 原 api.typesafe.ai 直连对中文内容返回 451 区域封锁；百炼为中国区服务、中文可用，且复用已有 DASHSCOPE_API_KEY。
-    base-url: https://ws-g694ezu2316i980w.cn-beijing.maas.aliyuncs.com   # 百炼决策模型基础地址（业务空间 + 北京地域）
+    base-url: ${INTENT_CLASSIFIER_BASE_URL:https://ws-your-workspace.cn-beijing.maas.aliyuncs.com}   # 百炼决策模型基础地址（业务空间 + 北京地域，通过环境变量注入）
     endpoint: /compatible-mode/v1/systemone     # 百炼 System One 兼容端点
     model: decision-model-preview               # 百炼决策模型名
     api-key: ${DASHSCOPE_API_KEY:}              # 复用 DashScope Key；只从环境变量读取，不得写入源码或日志

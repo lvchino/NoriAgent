@@ -165,6 +165,9 @@ config/       DashScope · Milvus · Intent · HybridSearch · OpsExperience · 
 # 必需：DashScope API Key（对话 / 向量化 / 意图识别共用）
 export DASHSCOPE_API_KEY=your-api-key       # Linux/macOS
 # PowerShell:  $env:DASHSCOPE_API_KEY="your-api-key"
+
+# 可选：阿里云百炼决策模型业务空间地址（未配置时入口路由自动降级到 LIVE_QA 链路）
+export INTENT_CLASSIFIER_BASE_URL=https://ws-your-workspace.cn-beijing.maas.aliyuncs.com
 ```
 
 关键配置见 [`application.yml`](src/main/resources/application.yml)：
@@ -309,4 +312,4 @@ curl http://localhost:9900/milvus/health
 
 ## 📄 许可证
 
-MIT License · 详见 [LICENSE](LICENSE)
+Apache-2.0 License · 详见 [LICENSE](LICENSE)
